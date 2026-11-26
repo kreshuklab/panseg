@@ -211,8 +211,9 @@ def unet_training(
             its architecture (channels, feature maps, layer order) must match
             the configured model.
         layer_order: composition of the network's conv blocks as one-letter
-            codes (``b``/``g`` batch/group norm, ``c`` conv, ``r``/``l``/``e``
-            ReLU/LeakyReLU/ELU), e.g. ``"bcr"`` = batchnorm+conv+ReLU.
+            codes (``b``/``g``/``n`` batch/group/batch-renorm norm, ``c`` conv,
+            ``r``/``l``/``e`` ReLU/LeakyReLU/ELU), e.g. ``"bcr"`` =
+            batchnorm+conv+ReLU, ``"ncr"`` = batch renormalization+conv+ReLU.
         authors: model authors, one entry per author, either ``"Name"`` or
             ``"Name <email>"``; recorded in the packaged model metadata.
         additional_citations: citations added alongside PanSeg's built-in

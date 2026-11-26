@@ -6,12 +6,154 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 
+class _BatchRenorm:
+    """Batch Renormalization forward pass shared by `BatchRenorm2d`/`3d`.
+
+    Implements Ioffe, "Batch Renormalization: Towards Reducing Minibatch
+    Dependence in Batch-Normalized Models" (arXiv:1702.03275). BatchNorm
+    normalizes with the statistics of the current patch; when patches are
+    large and batches tiny, those statistics differ from the dataset
+    statistics used at prediction time and the activation depends on the
+    patch content. Batch Renormalization keeps normalizing with the batch
+    statistics but clips their deviation from the running ones to
+    `[1/rmax, rmax]` (scale) and `[-dmax, dmax]` (shift), so a single patch
+    cannot drag the activations far away from where inference puts them.
+
+    Meant to be mixed into `nn.BatchNorm2d`/`nn.BatchNorm3d`: parameters,
+    buffers, state-dict keys and `_check_input_dim` are BatchNorm's, so a
+    `bcr` checkpoint loads into an `ncr` model and vice versa. Only `forward`
+    differs. `rmax`/`dmax` are annealed linearly with `num_batches_tracked`,
+    following https://github.com/ludvb/batchrenorm: the first ~5k updates are
+    plain BatchNorm, the bounds relax until ~25k-40k. Short runs therefore
+    see little renormalization; that is intended.
+
+    Normalization and running statistics follow PyTorch's BatchNorm exactly
+    (biased variance for the normalization, unbiased variance for the running
+    estimate, eps inside the square root), so in the unclipped limit the
+    result is numerically identical to BatchNorm.
+    """
+
+    # rmax = 1 ... 3 and dmax = 0 ... 5, reached after ~35k / ~25k updates.
+    _RMAX_SLOPE = 2 / 35000
+    _RMAX_OFFSET = 25 / 35
+    _DMAX_SLOPE = 5 / 20000
+    _DMAX_OFFSET = -25 / 20
+
+    def _tracked(self) -> torch.Tensor:
+        """`num_batches_tracked` in the floating dtype of the running stats."""
+        dtype = (
+            self.running_var.dtype
+            if self.running_var is not None
+            else torch.get_default_dtype()
+        )
+        return self.num_batches_tracked.to(dtype)
+
+    @property
+    def rmax(self) -> torch.Tensor:
+        """Current scale-clipping bound, 1 (BatchNorm) up to 3."""
+        return (self._RMAX_SLOPE * self._tracked() + self._RMAX_OFFSET).clamp(
+            1.0, 3.0
+        )
+
+    @property
+    def dmax(self) -> torch.Tensor:
+        """Current shift-clipping bound, 0 (BatchNorm) up to 5."""
+        return (self._DMAX_SLOPE * self._tracked() + self._DMAX_OFFSET).clamp(
+            0.0, 5.0
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        self._check_input_dim(x)
+        dtype = x.dtype
+        dims = (0,) + tuple(range(2, x.dim()))
+
+        if self.training and self.track_running_stats:
+            batch_mean = x.mean(dims)
+            # biased variance for the normalization, as in BatchNorm
+            batch_var = x.var(dims, unbiased=False)
+            # samples per channel the batch variance was estimated from
+            num_samples = x.numel() // x.shape[1]
+
+            # r: per-channel std ratio, clipped to [1/rmax, rmax]
+            r = torch.sqrt(
+                (batch_var.detach() + self.eps) / (self.running_var + self.eps)
+            ).clamp(1.0 / self.rmax, self.rmax)
+            # d: per-channel shift in units of the running std, clipped to
+            # [-dmax, dmax]
+            d = (
+                (batch_mean.detach() - self.running_mean)
+                / torch.sqrt(self.running_var + self.eps)
+            ).clamp(-self.dmax, self.dmax)
+
+            # (x - mean) * (r / batch_std) + d, without materializing a
+            # full-size scale tensor
+            scale = r / torch.sqrt(batch_var + self.eps)
+            x = torch.addcmul(
+                d.reshape(self._stat_shape(x)),
+                x - batch_mean.reshape(self._stat_shape(x)),
+                scale.reshape(self._stat_shape(x)),
+            )
+
+            # running statistics: BatchNorm's momentum update, with the
+            # unbiased variance (BatchNorm's own convention) derived from the
+            # biased one without a second reduction pass
+            unbiased_var = (
+                batch_var.detach() * (num_samples / (num_samples - 1))
+                if num_samples > 1
+                else batch_var
+            )
+            momentum = self.momentum
+            if momentum is None:
+                momentum = 1.0 / float(self.num_batches_tracked + 1)
+            self.num_batches_tracked.add_(1)
+            self.running_mean.mul_(1 - momentum).add_(
+                batch_mean.detach().to(dtype=self.running_mean.dtype),
+                alpha=momentum,
+            )
+            self.running_var.mul_(1 - momentum).add_(
+                unbiased_var.to(dtype=self.running_var.dtype),
+                alpha=momentum,
+            )
+        elif not self.training and self.running_mean is not None:
+            # inference: fixed running statistics, no clipping (as in the
+            # paper and the reference implementation)
+            x = (x - self.running_mean.reshape(self._stat_shape(x))) / torch.sqrt(
+                self.running_var.reshape(self._stat_shape(x)) + self.eps
+            )
+        else:
+            # no running statistics: plain batch normalization
+            batch_mean = x.mean(dims)
+            batch_var = x.var(dims, unbiased=False)
+            x = (x - batch_mean.reshape(self._stat_shape(x))) / torch.sqrt(
+                batch_var.reshape(self._stat_shape(x)) + self.eps
+            )
+
+        if self.affine:
+            x = x * self.weight.reshape(self._stat_shape(x)) + self.bias.reshape(
+                self._stat_shape(x)
+            )
+        return x.to(dtype)
+
+    @staticmethod
+    def _stat_shape(x: torch.Tensor) -> tuple[int, ...]:
+        """Per-channel statistics broadcast to `x`'s (N, C, ...) layout."""
+        return (1, -1) + (1,) * (x.dim() - 2)
+
+
+class BatchRenorm2d(_BatchRenorm, nn.BatchNorm2d):
+    """`nn.BatchNorm2d` with Batch Renormalization clipping (see `_BatchRenorm`)."""
+
+
+class BatchRenorm3d(_BatchRenorm, nn.BatchNorm3d):
+    """`nn.BatchNorm3d` with Batch Renormalization clipping (see `_BatchRenorm`)."""
+
+
 def create_conv(
     in_channels, out_channels, kernel_size, order, num_groups, padding, is3d
 ):
     """
     Create a list of modules with together constitute a single conv layer with non-linearity
-    and optional batchnorm/groupnorm.
+    and optional batchnorm/groupnorm/batchrenorm.
 
     Args:
         in_channels (int): number of input channels
@@ -23,6 +165,7 @@ def create_conv(
             'cl' -> conv + LeakyReLU
             'ce' -> conv + ELU
             'bcr' -> batchnorm + conv + ReLU
+            'ncr' -> batchrenorm + conv + ReLU
         num_groups (int): number of groups for the GroupNorm
         padding (int or tuple): add zero-padding added to all three sides of the input
         is3d (bool): is3d (bool): if True use Conv3d, otherwise use Conv2d
@@ -43,8 +186,8 @@ def create_conv(
         elif char == "e":
             modules.append(("ELU", nn.ELU(inplace=True)))
         elif char == "c":
-            # add learnable bias only in the absence of batchnorm/groupnorm
-            bias = not ("g" in order or "b" in order)
+            # add learnable bias only in the absence of a normalization layer
+            bias = not any(norm in order for norm in "bgn")
             if is3d:
                 conv = nn.Conv3d(
                     in_channels, out_channels, kernel_size, padding=padding, bias=bias
@@ -86,9 +229,23 @@ def create_conv(
                 modules.append(("batchnorm", bn(in_channels)))
             else:
                 modules.append(("batchnorm", bn(out_channels)))
+        elif char == "n":
+            is_before_conv = i < order.index("c")
+            if is3d:
+                renorm = BatchRenorm3d
+            else:
+                renorm = BatchRenorm2d
+
+            # Named "batchnorm" on purpose: the state-dict keys stay identical
+            # to a "b" layer, so a BatchNorm checkpoint can be fine-tuned with
+            # Batch Renormalization (and vice versa) under a strict load.
+            if is_before_conv:
+                modules.append(("batchnorm", renorm(in_channels)))
+            else:
+                modules.append(("batchnorm", renorm(out_channels)))
         else:
             raise ValueError(
-                f"Unsupported layer type '{char}'. MUST be one of ['b', 'g', 'r', 'l', 'e', 'c']"
+                f"Unsupported layer type '{char}'. MUST be one of ['b', 'g', 'n', 'r', 'l', 'e', 'c']"
             )
 
     return modules
@@ -106,6 +263,7 @@ class SingleConv(nn.Sequential):
         order (string): determines the order of layers, e.g.
             'cr' -> conv + ReLU
             'crg' -> conv + ReLU + groupnorm
+            'ncr' -> batchrenorm + conv + ReLU
             'cl' -> conv + LeakyReLU
             'ce' -> conv + ELU
         num_groups (int): number of groups for the GroupNorm
@@ -478,7 +636,8 @@ class AbstractUNet(nn.Module):
         final_sigmoid (bool): if True `predict`/`activate` apply element-wise nn.Sigmoid to the
             forward logits, otherwise nn.Softmax. `forward` itself always returns logits
         layer_order (string): determines the order of layers in `SingleConv` module.
-            E.g. 'crg' stands for GroupNorm3d+Conv3d+ReLU. See `SingleConv` for more info
+            E.g. 'crg' stands for GroupNorm3d+Conv3d+ReLU, 'ncr' for
+            BatchRenorm3d+Conv3d+ReLU. See `SingleConv` for more info
         num_groups (int): number of groups for the GroupNorm
         num_levels (int): number of levels in the encoder/decoder path (applied only if f_maps is an int)
             default: 4
