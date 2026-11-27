@@ -47,6 +47,8 @@ def test_unet_prediction_task(model_name, layout, crop, ovule_cells):
         image=image,
         model_name=model_name,
         model_id=None,
+        # One patch needs no halo, and the full one multiplies the model input
+        patch_halo=(0, 0, 0),
         device="cpu",
     )
 
