@@ -26,7 +26,15 @@ class _BatchRenorm:
     the first 2000 updates are plain BatchNorm, then the bounds relax linearly
     over the next 1000 updates and stay at their maxima afterwards.
 
-    Normalization and running statistics follow PyTorch's BatchNorm exactly
+    The clipping factors are folded into BatchNorm's per-channel affine, so
+    the normalization is a single native `F.batch_norm` call:
+
+        y = gamma * (r * xhat + d) + beta
+          = (gamma * r) * xhat + (beta + gamma * d)
+
+    `r`/`d` stay detached, so the gradients are those of the clipped
+    BatchNorm. The native kernel saves only its input activation and updates
+    the running statistics itself, following PyTorch's BatchNorm exactly
     (biased variance for the normalization, unbiased variance for the running
     estimate, eps inside the square root), so in the unclipped limit the
     result is numerically identical to BatchNorm.
@@ -34,12 +42,12 @@ class _BatchRenorm:
 
     # rmax = 1 ... 3 and dmax = 0 ... 5: constant until 2000 updates, then
     # linear over the next 1000, saturating at 3000.
-    _SWITCH_START = 2000
+    _ANNEAL_START = 2000
     _RMAX_SLOPE = 2 / 1000
-    _RMAX_OFFSET = 1 - (_SWITCH_START * _RMAX_SLOPE)
+    _RMAX_OFFSET = 1 - (_ANNEAL_START * _RMAX_SLOPE)
     _RMAX_MAX = 3.0
     _DMAX_SLOPE = 5 / 1000
-    _DMAX_OFFSET = -_SWITCH_START * _DMAX_SLOPE
+    _DMAX_OFFSET = -_ANNEAL_START * _DMAX_SLOPE
     _DMAX_MAX = 5.0
 
     def _tracked(self) -> torch.Tensor:
@@ -67,80 +75,66 @@ class _BatchRenorm:
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         self._check_input_dim(x)
-        dtype = x.dtype
-        dims = (0,) + tuple(range(2, x.dim()))
 
         if self.training and self.track_running_stats:
-            batch_mean = x.mean(dims)
-            # biased variance for the normalization, as in BatchNorm
-            batch_var = x.var(dims, unbiased=False)
-            # samples per channel the batch variance was estimated from
-            num_samples = x.numel() // x.shape[1]
+            dims = (0,) + tuple(range(2, x.dim()))
+            # biased variance for the normalization, as in BatchNorm, in one
+            # reduction pass (returns var, mean)
+            batch_var, batch_mean = torch.var_mean(x, dim=dims, unbiased=False)
+            batch_var = batch_var.detach()
+            batch_mean = batch_mean.detach()
+            rmax, dmax = self.rmax, self.dmax
+            running_std = torch.sqrt(self.running_var + self.eps)
 
             # r: per-channel std ratio, clipped to [1/rmax, rmax]
-            r = torch.sqrt(
-                (batch_var.detach() + self.eps) / (self.running_var + self.eps)
-            ).clamp(1.0 / self.rmax, self.rmax)
+            r = (torch.sqrt(batch_var + self.eps) / running_std).clamp(1.0 / rmax, rmax)
             # d: per-channel shift in units of the running std, clipped to
             # [-dmax, dmax]
-            d = (
-                (batch_mean.detach() - self.running_mean)
-                / torch.sqrt(self.running_var + self.eps)
-            ).clamp(-self.dmax, self.dmax)
+            d = ((batch_mean - self.running_mean) / running_std).clamp(-dmax, dmax)
 
-            # (x - mean) * (r / batch_std) + d, without materializing a
-            # full-size scale tensor
-            scale = r / torch.sqrt(batch_var + self.eps)
-            x = torch.addcmul(
-                d.reshape(self._stat_shape(x)),
-                x - batch_mean.reshape(self._stat_shape(x)),
-                scale.reshape(self._stat_shape(x)),
-            )
+            # fold the clipping into BatchNorm's per-channel affine:
+            # gamma * (r * xhat + d) + beta
+            #   == (gamma * r) * xhat + (beta + gamma * d)
+            if self.weight is not None:
+                weight = self.weight * r
+                bias = self.bias + self.weight * d
+            else:
+                weight, bias = r, d
 
-            # running statistics: BatchNorm's momentum update, with the
-            # unbiased variance (BatchNorm's own convention) derived from the
-            # biased one without a second reduction pass
-            unbiased_var = (
-                batch_var.detach() * (num_samples / (num_samples - 1))
-                if num_samples > 1
-                else batch_var
-            )
             momentum = self.momentum
             if momentum is None:
                 momentum = 1.0 / float(self.num_batches_tracked + 1)
             self.num_batches_tracked.add_(1)
-            self.running_mean.mul_(1 - momentum).add_(
-                batch_mean.detach().to(dtype=self.running_mean.dtype),
-                alpha=momentum,
+
+            # F.batch_norm updates running_mean/running_var itself, with the
+            # unbiased variance, exactly like the manual update did
+            return F.batch_norm(
+                x,
+                self.running_mean,
+                self.running_var,
+                weight,
+                bias,
+                True,
+                momentum,
+                self.eps,
             )
-            self.running_var.mul_(1 - momentum).add_(
-                unbiased_var.to(dtype=self.running_var.dtype),
-                alpha=momentum,
-            )
-        elif not self.training and self.running_mean is not None:
+
+        if not self.training and self.running_mean is not None:
             # inference: fixed running statistics, no clipping (as in the
             # paper and the reference implementation)
-            x = (x - self.running_mean.reshape(self._stat_shape(x))) / torch.sqrt(
-                self.running_var.reshape(self._stat_shape(x)) + self.eps
-            )
-        else:
-            # no running statistics: plain batch normalization
-            batch_mean = x.mean(dims)
-            batch_var = x.var(dims, unbiased=False)
-            x = (x - batch_mean.reshape(self._stat_shape(x))) / torch.sqrt(
-                batch_var.reshape(self._stat_shape(x)) + self.eps
+            return F.batch_norm(
+                x,
+                self.running_mean,
+                self.running_var,
+                self.weight,
+                self.bias,
+                False,
+                0.0,
+                self.eps,
             )
 
-        if self.affine:
-            x = x * self.weight.reshape(self._stat_shape(x)) + self.bias.reshape(
-                self._stat_shape(x)
-            )
-        return x.to(dtype)
-
-    @staticmethod
-    def _stat_shape(x: torch.Tensor) -> tuple[int, ...]:
-        """Per-channel statistics broadcast to `x`'s (N, C, ...) layout."""
-        return (1, -1) + (1,) * (x.dim() - 2)
+        # no running statistics: plain batch normalization, no running update
+        return F.batch_norm(x, None, None, self.weight, self.bias, True, 0.0, self.eps)
 
 
 class BatchRenorm2d(_BatchRenorm, nn.BatchNorm2d):

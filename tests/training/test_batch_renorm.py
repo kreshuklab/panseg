@@ -6,6 +6,9 @@ output, same running statistics, same state-dict keys. Everything else here
 pins the clipping and the inference path.
 """
 
+import copy
+import io
+
 import pytest
 import torch
 from torch import nn
@@ -14,12 +17,17 @@ from panseg.functionals.training.model import (
     BatchRenorm2d,
     BatchRenorm3d,
     UNet2D,
+    UNet3D,
     create_conv,
 )
 
 _LAYERS = [
     pytest.param(BatchRenorm2d, nn.BatchNorm2d, (2, 3, 7, 8), id="2d"),
     pytest.param(BatchRenorm3d, nn.BatchNorm3d, (2, 3, 4, 5, 6), id="3d"),
+]
+_SHAPES = [
+    pytest.param(BatchRenorm2d, (2, 3, 7, 8), id="2d"),
+    pytest.param(BatchRenorm3d, (2, 3, 4, 5, 6), id="3d"),
 ]
 
 
@@ -207,6 +215,258 @@ def test_create_conv_uses_batchnorm_attribute_name():
     assert modules["batchnorm"].num_features == 5  # after the conv
 
 
+def _manual_batch_renorm(layer, x):
+    """The hand-written normalization the folded `F.batch_norm` path replaces.
+
+    Mirrors the previous implementation (mean/var, clipped `r`/`d`, `addcmul`,
+    explicit running-stat update) and mutates `layer` exactly like a forward
+    pass does, so it can be compared against a fresh `BatchRenorm` instance.
+    """
+    layer._check_input_dim(x)
+    dtype = x.dtype
+    dims = (0,) + tuple(range(2, x.dim()))
+    shape = (1, -1) + (1,) * (x.dim() - 2)
+
+    if layer.training and layer.track_running_stats:
+        batch_mean = x.mean(dims)
+        batch_var = x.var(dims, unbiased=False)
+        num_samples = x.numel() // x.shape[1]
+
+        r = torch.sqrt(
+            (batch_var.detach() + layer.eps) / (layer.running_var + layer.eps)
+        ).clamp(1.0 / layer.rmax, layer.rmax)
+        d = (
+            (batch_mean.detach() - layer.running_mean)
+            / torch.sqrt(layer.running_var + layer.eps)
+        ).clamp(-layer.dmax, layer.dmax)
+
+        scale = r / torch.sqrt(batch_var + layer.eps)
+        x = torch.addcmul(
+            d.reshape(shape),
+            x - batch_mean.reshape(shape),
+            scale.reshape(shape),
+        )
+
+        unbiased_var = (
+            batch_var.detach() * (num_samples / (num_samples - 1))
+            if num_samples > 1
+            else batch_var
+        )
+        momentum = layer.momentum
+        if momentum is None:
+            momentum = 1.0 / float(layer.num_batches_tracked + 1)
+        layer.num_batches_tracked.add_(1)
+        layer.running_mean.mul_(1 - momentum).add_(
+            batch_mean.detach().to(dtype=layer.running_mean.dtype), alpha=momentum
+        )
+        layer.running_var.mul_(1 - momentum).add_(
+            unbiased_var.to(dtype=layer.running_var.dtype), alpha=momentum
+        )
+    elif not layer.training and layer.running_mean is not None:
+        x = (x - layer.running_mean.reshape(shape)) / torch.sqrt(
+            layer.running_var.reshape(shape) + layer.eps
+        )
+    else:
+        batch_mean = x.mean(dims)
+        batch_var = x.var(dims, unbiased=False)
+        x = (x - batch_mean.reshape(shape)) / torch.sqrt(
+            batch_var.reshape(shape) + layer.eps
+        )
+
+    if layer.affine:
+        x = x * layer.weight.reshape(shape) + layer.bias.reshape(shape)
+    return x.to(dtype)
+
+
+def _reference_pair(renorm_cls, shape, *, updates=None, **kwargs):
+    """A `BatchRenorm` and a clone that share nontrivial init and running stats.
+
+    The clone is advanced by `_manual_batch_renorm`; the original must match it
+    without sharing the same update code.
+    """
+    torch.manual_seed(0)
+    folded = renorm_cls(shape[1], **kwargs)
+    folded.train()
+    with torch.no_grad():
+        if folded.weight is not None:
+            folded.weight.copy_(torch.randn(shape[1]))
+            folded.bias.copy_(torch.randn(shape[1]))
+        if folded.running_mean is not None:
+            folded.running_mean.copy_(torch.randn(shape[1]))
+            folded.running_var.copy_(torch.rand(shape[1]) + 0.5)
+            if updates is not None:
+                folded.num_batches_tracked.fill_(updates)
+    return folded, copy.deepcopy(folded)
+
+
+def _assert_forward_and_backward_match(folded, reference, x, *, rtol, atol):
+    x_folded = x.clone().requires_grad_(True)
+    x_reference = x.clone().requires_grad_(True)
+
+    y_folded = folded(x_folded)
+    y_reference = _manual_batch_renorm(reference, x_reference)
+    torch.testing.assert_close(y_folded, y_reference, rtol=rtol, atol=atol)
+
+    grad_output = torch.randn_like(y_folded)
+    (y_folded * grad_output).sum().backward()
+    (y_reference * grad_output).sum().backward()
+
+    torch.testing.assert_close(x_folded.grad, x_reference.grad, rtol=rtol, atol=atol)
+    if folded.weight is not None:
+        torch.testing.assert_close(
+            folded.weight.grad, reference.weight.grad, rtol=rtol, atol=atol
+        )
+        torch.testing.assert_close(
+            folded.bias.grad, reference.bias.grad, rtol=rtol, atol=atol
+        )
+    folded.zero_grad()
+    reference.zero_grad()
+
+
+def _assert_state_matches(folded, reference, *, rtol, atol):
+    assert folded.num_batches_tracked == reference.num_batches_tracked
+    if folded.running_mean is not None:
+        torch.testing.assert_close(
+            folded.running_mean, reference.running_mean, rtol=rtol, atol=atol
+        )
+        torch.testing.assert_close(
+            folded.running_var, reference.running_var, rtol=rtol, atol=atol
+        )
+
+
+@pytest.mark.parametrize(("renorm_cls", "shape"), _SHAPES)
+def test_folded_matches_manual_reference(renorm_cls, shape):
+    """fp32 forward/backward and running stats match the old manual formula."""
+    folded, reference = _reference_pair(renorm_cls, shape, updates=2500)
+    batches = [torch.randn(*shape) for _ in range(3)]
+
+    for x in batches:
+        _assert_forward_and_backward_match(folded, reference, x, rtol=1e-5, atol=1e-5)
+        _assert_state_matches(folded, reference, rtol=1e-5, atol=1e-6)
+
+
+@pytest.mark.parametrize(("renorm_cls", "shape"), _SHAPES)
+def test_folded_matches_manual_reference_bfloat16(renorm_cls, shape):
+    """A bf16 input (as produced under autocast) matches at bf16 precision."""
+    folded, reference = _reference_pair(renorm_cls, shape, updates=2500)
+    x = torch.randn(*shape, dtype=torch.bfloat16)
+
+    _assert_forward_and_backward_match(folded, reference, x, rtol=2e-2, atol=2e-2)
+    _assert_state_matches(folded, reference, rtol=1e-3, atol=1e-3)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA autocast")
+@pytest.mark.parametrize(("renorm_cls", "shape"), _SHAPES)
+def test_folded_matches_manual_reference_bf16_autocast(renorm_cls, shape):
+    """Inside bf16 autocast fp32 inputs still match the manual formula."""
+    folded, reference = _reference_pair(renorm_cls, shape, updates=2500)
+    folded = folded.cuda()
+    reference = reference.cuda()
+    x = torch.randn(*shape, device="cuda")
+
+    with torch.autocast("cuda", dtype=torch.bfloat16):
+        x_folded = x.clone().requires_grad_(True)
+        x_reference = x.clone().requires_grad_(True)
+        y_folded = folded(x_folded)
+        y_reference = _manual_batch_renorm(reference, x_reference)
+    torch.testing.assert_close(y_folded, y_reference, rtol=1e-5, atol=1e-5)
+
+    grad_output = torch.randn_like(y_folded)
+    (y_folded * grad_output).sum().backward()
+    (y_reference * grad_output).sum().backward()
+    torch.testing.assert_close(x_folded.grad, x_reference.grad, rtol=1e-5, atol=1e-5)
+    torch.testing.assert_close(
+        folded.weight.grad, reference.weight.grad, rtol=1e-5, atol=1e-5
+    )
+    torch.testing.assert_close(
+        folded.bias.grad, reference.bias.grad, rtol=1e-5, atol=1e-5
+    )
+    _assert_state_matches(folded, reference, rtol=1e-5, atol=1e-6)
+
+
+_EDGE_CASES = [
+    pytest.param({"affine": False}, id="no-affine"),
+    pytest.param({"track_running_stats": False}, id="no-running-stats"),
+    pytest.param({"momentum": None}, id="momentum-none"),
+]
+
+
+@pytest.mark.parametrize(("renorm_cls", "shape"), _SHAPES)
+@pytest.mark.parametrize("kwargs", _EDGE_CASES)
+@pytest.mark.parametrize("training", [True, False], ids=["train", "eval"])
+def test_edge_cases_match_manual_reference(renorm_cls, shape, kwargs, training):
+    folded, reference = _reference_pair(renorm_cls, shape, updates=2500, **kwargs)
+    folded.train(training)
+    reference.train(training)
+    x = torch.randn(*shape)
+
+    _assert_forward_and_backward_match(folded, reference, x, rtol=1e-5, atol=1e-5)
+    _assert_state_matches(folded, reference, rtol=1e-5, atol=1e-6)
+
+
+@pytest.mark.parametrize(("renorm_cls", "norm_cls", "shape"), _LAYERS)
+def test_eval_matches_batchnorm_with_nontrivial_running_stats(
+    renorm_cls, norm_cls, shape
+):
+    torch.manual_seed(0)
+    renorm, norm = _pair(renorm_cls, norm_cls)
+    renorm.eval()
+    norm.eval()
+    with torch.no_grad():
+        mean = torch.randn(shape[1])
+        var = torch.rand(shape[1]) + 0.5
+        renorm.running_mean.copy_(mean)
+        renorm.running_var.copy_(var)
+        norm.running_mean.copy_(mean)
+        norm.running_var.copy_(var)
+
+    x_renorm = torch.randn(*shape, requires_grad=True)
+    x_norm = x_renorm.detach().clone().requires_grad_(True)
+    y_renorm = renorm(x_renorm)
+    y_norm = norm(x_norm)
+    torch.testing.assert_close(y_renorm, y_norm)
+
+    grad_output = torch.randn_like(y_renorm)
+    (y_renorm * grad_output).sum().backward()
+    (y_norm * grad_output).sum().backward()
+    torch.testing.assert_close(x_renorm.grad, x_norm.grad)
+    torch.testing.assert_close(renorm.weight.grad, norm.weight.grad)
+    torch.testing.assert_close(renorm.bias.grad, norm.bias.grad)
+
+
+@pytest.mark.parametrize(
+    ("unet_cls", "f_maps"), [(UNet2D, (8, 16)), (UNet3D, (8, 16))], ids=["2d", "3d"]
+)
+def test_ncr_state_dict_loads_into_ncr_and_bcr(unet_cls, f_maps):
+    renorm = unet_cls(1, 1, f_maps=f_maps, layer_order="ncr")
+    state = copy.deepcopy(renorm.state_dict())
+
+    # round-trip through a checkpoint, as a real trained model would
+    buffer = io.BytesIO()
+    torch.save(state, buffer)
+    buffer.seek(0)
+    state = torch.load(buffer, weights_only=True)
+
+    fresh_renorm = unet_cls(1, 1, f_maps=f_maps, layer_order="ncr")
+    fresh_renorm.load_state_dict(state, strict=True)
+    batchnorm = unet_cls(1, 1, f_maps=f_maps, layer_order="bcr")
+    batchnorm.load_state_dict(state, strict=True)
+
+    assert set(state) == set(fresh_renorm.state_dict()) == set(batchnorm.state_dict())
+    for key, value in state.items():
+        assert fresh_renorm.state_dict()[key].dtype == value.dtype
+        assert fresh_renorm.state_dict()[key].shape == value.shape
+
+    # the per-layer keys are exactly BatchNorm's, nothing added for clipping
+    assert set(BatchRenorm3d(4).state_dict()) == {
+        "weight",
+        "bias",
+        "running_mean",
+        "running_var",
+        "num_batches_tracked",
+    }
+
+
 def test_batch_size_probe_preserves_running_stats():
     """The training probe runs real forwards; a renorm layer must survive it.
 
@@ -229,7 +489,7 @@ def test_batch_size_probe_preserves_running_stats():
 
 @pytest.mark.slow
 def test_compiled_forward_still_updates_running_stats():
-    """`torch.compile` must preserve the in-forward buffer updates."""
+    """`torch.compile` runs train and eval and keeps the buffer updates."""
     layer = BatchRenorm2d(3)
     layer.train()
     compiled = torch.compile(layer)
@@ -240,3 +500,6 @@ def test_compiled_forward_still_updates_running_stats():
 
     assert layer.num_batches_tracked == 2
     assert not torch.equal(layer.running_mean, torch.zeros(3))
+
+    layer.eval()
+    torch.testing.assert_close(compiled(x), layer(x))
