@@ -3,10 +3,12 @@
 import itertools
 import shutil
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 from xml.etree import ElementTree
 
+import h5py
 import numpy as np
 import pytest
 import skimage.transform as skt
@@ -14,6 +16,7 @@ import tifffile
 import torch
 import yaml
 from napari.layers import Image, Labels, Shapes
+from skimage.segmentation import find_boundaries
 
 from panseg.core.image import SemanticType
 from panseg.io.io import smart_load
@@ -192,6 +195,62 @@ def raw_cell_3d_100x128x128(raw_zcyx_75x2x75x75):
 @pytest.fixture
 def raw_cell_2d_96x96(raw_cell_3d_100x128x128):
     return raw_cell_3d_100x128x128[48]
+
+
+@dataclass(frozen=True)
+class LabelledVolume:
+    """A raw image with its ground-truth labels, at the voxel size (ZYX, µm) of
+    the models it suits. Crop or cast, don't write to, the shared arrays."""
+
+    raw: np.ndarray
+    label: np.ndarray
+    voxel_size: tuple[float, float, float]
+
+
+def _load_labelled_volume(path: Path) -> LabelledVolume:
+    with h5py.File(path, "r") as f:
+        return LabelledVolume(
+            raw=f["raw"][...],
+            label=f["label"][...],
+            voxel_size=tuple(float(s) for s in f["raw"].attrs["element_size_um"]),
+        )
+
+
+@pytest.fixture(scope="session")
+def ovule_cells() -> LabelledVolume:
+    """Arabidopsis ovule cell walls, confocal, (32, 128, 128) uint8 at
+    (0.235, 0.15, 0.15) µm: the data of PanSeg's confocal ovule models."""
+    return _load_labelled_volume(TEST_FILES / "sample_ovule.h5")
+
+
+@pytest.fixture(scope="session")
+def ovule_nuclei() -> LabelledVolume:
+    """Arabidopsis ovule nuclei (TO-PRO-3), confocal, (100, 100, 100) uint8 at
+    (0.284, 0.127, 0.127) µm: stack 1135, held out from PanSeg's nuclei models."""
+    return _load_labelled_volume(TEST_FILES / "data" / "train" / "1135_mini.h5")
+
+
+@pytest.fixture(scope="session")
+def shoot_meristem_cells() -> LabelledVolume:
+    """Arabidopsis shoot apical meristem cell walls, confocal, (100, 128, 128)
+    uint8 at 0.25 µm: a stack emotional-cricket was validated, not trained, on."""
+    return _load_labelled_volume(TEST_FILES / "model_data" / "shoot_meristem_cells.h5")
+
+
+@pytest.fixture(scope="session")
+def lateral_root_cells() -> LabelledVolume:
+    """Arabidopsis lateral root primordium cell walls, light-sheet,
+    (32, 192, 192) uint8 at (0.25, 0.1625, 0.1625) µm: from the test set of
+    PanSeg's light-sheet models."""
+    return _load_labelled_volume(TEST_FILES / "model_data" / "lateral_root_cells.h5")
+
+
+def wall_contrast(prediction: np.ndarray, label: np.ndarray) -> float:
+    """How much higher a boundary prediction is on the walls between labelled
+    cells than inside them; well above 0 when a model finds the walls."""
+    walls = find_boundaries(label, mode="thick")
+    cells = (label > 0) & ~walls
+    return float(prediction[walls].mean() - prediction[cells].mean())
 
 
 @pytest.fixture
@@ -909,6 +968,74 @@ def mock_biio_package(tmp_path, request) -> Path:
         )
         package = tmp_path / "mock_model.zip"
         desc.package(package)
+    return package
+
+
+# Geometry of `mock_biio_package_parameterized`: inputs of (16, 32, 64) plus any
+# multiple of 8, and halos of (4, 8, 12).
+MOCK_PARAMETERIZED_GEOMETRY = {
+    "min_input": (16, 32, 64),
+    "increment": (8, 8, 8),
+    "halo": (4, 8, 12),
+}
+
+
+@pytest.fixture
+def mock_biio_package_parameterized(tmp_path, ovule_cells) -> Path:
+    """Local BioImage.IO package of a tiny UNet3D exported by PanSeg, so its
+    input axes are parameterized and its output axes declare halos.
+
+    The test input is a crop of the ovule image and the test output is the
+    model's own prediction of it, so the package passes bioimageio.core's test.
+    """
+    from contextlib import chdir
+
+    from bioimageio.core import create_prediction_pipeline
+    from bioimageio.core.digest_spec import get_test_inputs
+    from bioimageio.core.prediction import predict
+
+    from panseg.functionals.model_geometry import ModelGeometry
+    from panseg.functionals.training.biio import make_model_description
+    from panseg.functionals.training.model import UNet3D
+
+    torch.manual_seed(0)
+    model = UNet3D(**MOCK_UNET_KWARGS)
+    torch.save(model.state_dict(), tmp_path / "weights.pytorch")
+    test_in = ovule_cells.raw[8:24, 48:80, 32:96].astype(np.float32)
+    np.save(tmp_path / "test_in.npy", test_in[None, None])
+    # a placeholder until the model has predicted the test input; the spec
+    # rejects one of zeros
+    np.save(tmp_path / "test_out.npy", test_in[None, None])
+
+    def describe():
+        return make_model_description(
+            weights=Path("weights.pytorch"),
+            model_name="mock-unet3d-parameterized",
+            in_channels=1,
+            out_channels=1,
+            feature_maps=MOCK_UNET_KWARGS["f_maps"],
+            final_sigmoid=MOCK_UNET_KWARGS["final_sigmoid"],
+            geometry=ModelGeometry(**MOCK_PARAMETERIZED_GEOMETRY, is_2d=False),
+            layer_order=MOCK_UNET_KWARGS["layer_order"],
+            modality="confocal",
+            output_type="boundaries",
+            description="Tiny UNet3D built at test time; no network access.",
+            resolution=(1.0, 1.0, 1.0),
+            test_in=tmp_path / "test_in.npy",
+            test_out=tmp_path / "test_out.npy",
+            panseg_config=Path("weights.pytorch"),
+        )
+
+    with chdir(tmp_path):
+        desc = describe()
+        pipeline = create_prediction_pipeline(desc, devices=["cpu"])
+        output = predict(model=pipeline, inputs=get_test_inputs(desc))
+        pipeline.unload()
+        test_out = next(iter(output.members.values())).data.to_numpy()
+        np.save(tmp_path / "test_out.npy", test_out.astype(np.float32))
+
+        package = tmp_path / "mock_model.zip"
+        describe().package(package)
     return package
 
 
