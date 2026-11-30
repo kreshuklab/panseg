@@ -22,10 +22,9 @@ class _BatchRenorm:
     Meant to be mixed into `nn.BatchNorm2d`/`nn.BatchNorm3d`: parameters,
     buffers, state-dict keys and `_check_input_dim` are BatchNorm's, so a
     `bcr` checkpoint loads into an `ncr` model and vice versa. Only `forward`
-    differs. `rmax`/`dmax` are annealed linearly with `num_batches_tracked`,
-    following https://github.com/ludvb/batchrenorm: the first ~5k updates are
-    plain BatchNorm, the bounds relax until ~25k-40k. Short runs therefore
-    see little renormalization; that is intended.
+    differs. `rmax`/`dmax` are annealed linearly with `num_batches_tracked`:
+    the first 2000 updates are plain BatchNorm, then the bounds relax linearly
+    over the next 1000 updates and stay at their maxima afterwards.
 
     Normalization and running statistics follow PyTorch's BatchNorm exactly
     (biased variance for the normalization, unbiased variance for the running
@@ -33,11 +32,15 @@ class _BatchRenorm:
     result is numerically identical to BatchNorm.
     """
 
-    # rmax = 1 ... 3 and dmax = 0 ... 5, reached after ~35k / ~25k updates.
-    _RMAX_SLOPE = 2 / 35000
-    _RMAX_OFFSET = 25 / 35
-    _DMAX_SLOPE = 5 / 20000
-    _DMAX_OFFSET = -25 / 20
+    # rmax = 1 ... 3 and dmax = 0 ... 5: constant until 2000 updates, then
+    # linear over the next 1000, saturating at 3000.
+    _SWITCH_START = 2000
+    _RMAX_SLOPE = 2 / 1000
+    _RMAX_OFFSET = 1 - (_SWITCH_START * _RMAX_SLOPE)
+    _RMAX_MAX = 3.0
+    _DMAX_SLOPE = 5 / 1000
+    _DMAX_OFFSET = -_SWITCH_START * _DMAX_SLOPE
+    _DMAX_MAX = 5.0
 
     def _tracked(self) -> torch.Tensor:
         """`num_batches_tracked` in the floating dtype of the running stats."""
@@ -52,14 +55,14 @@ class _BatchRenorm:
     def rmax(self) -> torch.Tensor:
         """Current scale-clipping bound, 1 (BatchNorm) up to 3."""
         return (self._RMAX_SLOPE * self._tracked() + self._RMAX_OFFSET).clamp(
-            1.0, 3.0
+            1.0, self._RMAX_MAX
         )
 
     @property
     def dmax(self) -> torch.Tensor:
         """Current shift-clipping bound, 0 (BatchNorm) up to 5."""
         return (self._DMAX_SLOPE * self._tracked() + self._DMAX_OFFSET).clamp(
-            0.0, 5.0
+            0.0, self._DMAX_MAX
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:

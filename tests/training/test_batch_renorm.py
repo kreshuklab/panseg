@@ -38,8 +38,10 @@ def test_zero_updates_mean_plain_batchnorm(renorm_cls, norm_cls, shape):
     ("updates", "expected_rmax", "expected_dmax"),
     [
         (0, 1.0, 0.0),  # clamped from below
-        (5000, 1.0, 0.0),  # dmax reaches 0 only now
-        (20000, 2 / 35000 * 20000 + 25 / 35, 3.75),
+        (1999, 1.0, 0.0),  # below the start of the anneal
+        (2000, 1.0, 0.0),  # anneal starts here
+        (2500, 2.0, 2.5),  # halfway through
+        (3000, 3.0, 5.0),  # anneal ends here
         (10**6, 3.0, 5.0),  # capped
     ],
 )
