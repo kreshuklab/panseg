@@ -3,6 +3,9 @@ name: Build installers
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   test-and-build:
     runs-on: ubuntu-latest
@@ -18,7 +21,7 @@ jobs:
         uses: actions/checkout@v7.0.1
 
       - name: Setup Qt headless display
-        uses: pyvista/setup-headless-display-action@v4.3
+        uses: pyvista/setup-headless-display-action@v5.2.0
         with:
           qt: true
 
