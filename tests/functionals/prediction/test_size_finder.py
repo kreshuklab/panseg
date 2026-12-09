@@ -486,6 +486,31 @@ class FakeUNet2D(_FakeUNetProbeMixin, UNet2D):
     """2D variant of `FakeUNet3D` so that `is_2d_model` routes to the 2D code paths."""
 
 
+class _SteadyStateOOMUNet3D(_FakeUNetProbeMixin, UNet3D):
+    """Fake whose *repeated* forward at the same shape OOMs above a voxel count.
+
+    Models the prediction loop's allocator states: the cold first forward at a
+    shape fits, but the next forward at that same shape reuses a freed, cached
+    allocator and cannot satisfy the same allocations. The real regression:
+    the probe accepted batch 36, the first prediction batch ran, the second
+    OOMed.
+    """
+
+    def __init__(self, steady_voxel_threshold):
+        super().__init__()
+        self.steady_voxel_threshold = steady_voxel_threshold
+        self.calls_per_shape: dict[tuple[int, ...], int] = {}
+
+    def forward(self, x):
+        shape = tuple(x.shape)
+        previous_calls = self.calls_per_shape.get(shape, 0)
+        self.calls_per_shape[shape] = previous_calls + 1
+        self.seen_input_shapes.append(shape)
+        if previous_calls > 0 and int(np.prod(shape)) > self.steady_voxel_threshold:
+            raise RuntimeError("CUDA out of memory. Tried to allocate 999.00 GiB.")
+        return _raise_fake_device_error(self, x)
+
+
 def _fake_training_step(model, x, amp, device):
     """Cheap synthetic backward used by the GPU-free search tests.
 
@@ -617,7 +642,9 @@ def test_will_cuda_oom_2d_model_slices_first_dim(fake_cuda):
     model = FakeUNet2D()
 
     assert will_CUDA_OOM(model, 1, (1, 16, 16), (0, 2, 2), 1, "cuda:0") is False
-    assert model.seen_input_shapes == [(1, 1, 20, 20)]
+    # the verification probes the prediction loop's steady state, i.e. two
+    # consecutive forwards
+    assert model.seen_input_shapes == [(1, 1, 20, 20), (1, 1, 20, 20)]
 
 
 def test_will_cuda_oom_reraises_non_oom_errors(fake_cuda):
@@ -661,6 +688,23 @@ def test_find_batch_size_2d_model_slices_first_dim(fake_cuda):
 
     assert find_batch_size(model, 1, (1, 16, 16), (0, 0, 0), "cuda:0") == 78
     assert all(len(shape) == 4 for shape in model.seen_input_shapes)
+
+
+def test_find_batch_size_sizes_for_the_repeated_forward_steady_state(fake_cuda):
+    """A batch that only fits the cold first forward must be rejected.
+
+    The prediction loop runs batch after batch at the same shape; the second
+    forward reuses the allocator state freed by the first. 16^3 = 4096 voxels
+    per sample: a cold batch 8 fits the threshold, the repeated forward at
+    batch 8 does not, so the true sustainable maximum is 4.
+    """
+    model = _SteadyStateOOMUNet3D(steady_voxel_threshold=4 * 4096)
+
+    assert find_batch_size(model, 1, (16, 16, 16), (0, 0, 0), "cuda:0") == 4
+    # batch 4 fits twice and is accepted; batch 8 fits once, OOMs on its second
+    # forward and is rejected (the one-forward probe would have accepted it)
+    assert model.calls_per_shape[(4, 1, 16, 16, 16)] == 2
+    assert model.calls_per_shape[(8, 1, 16, 16, 16)] == 2
 
 
 def test_find_batch_size_for_training_halves_on_backward_oom(fake_cuda):
@@ -746,6 +790,21 @@ def test_find_batch_size_restores_bn_stats_when_batch_one_ooms(fake_cuda):
     after = _bn_buffers(model)
     for name in before:
         assert torch.equal(after[name], before[name]), name
+
+
+def test_inference_step_runs_consecutive_forwards():
+    """The inference probe measures the loop's steady state, not a cold pass."""
+    calls = []
+
+    class ForwardCounter(nn.Module):
+        def forward(self, x):
+            calls.append(tuple(x.shape))
+            return x
+
+    x = torch.rand(2, 1, 8, 8)
+    size_finder._inference_step(ForwardCounter(), x, "off", "cpu")
+
+    assert calls == [tuple(x.shape), tuple(x.shape)]
 
 
 def test_training_step_runs_dice_loss_and_optimizer_on_cpu():
