@@ -83,7 +83,7 @@ jobs:
           git pull
           cat panseg/__version__.py
 
-      - uses: actions/download-artifact@v8.0.1
+      - uses: actions/download-artifact@v8.0.2
         with:
           name: panseg-conda-build
           path: ./constructor
