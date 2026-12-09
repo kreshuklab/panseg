@@ -74,7 +74,7 @@ jobs:
 
       # Upload Codecov report
       - name: Upload coverage reports to Codecov
-        uses: codecov/codecov-action@v7.0.0
+        uses: codecov/codecov-action@v7.1.1
         with:
           flags: linux
         env:
@@ -124,7 +124,7 @@ jobs:
         run: pytest --cov --cov-report=xml --durations=10
 
       - name: Upload coverage reports to Codecov
-        uses: codecov/codecov-action@v7.0.0
+        uses: codecov/codecov-action@v7.1.1
         with:
           flags: ${{ matrix.flag }}
         env:
