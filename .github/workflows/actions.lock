@@ -25,7 +25,7 @@ workflows:
     '.github/workflows/test.yml':
         - 'actions/cache@v6.1.0'
         - 'actions/checkout@v7.0.1'
-        - 'codecov/codecov-action@v7.0.0'
+        - 'codecov/codecov-action@v7.1.1'
         - 'conda-incubator/setup-miniconda@v4.0.0'
         - 'pyvista/setup-headless-display-action@v5.2.0'
     '.github/workflows/test_matrix.yml':
@@ -85,9 +85,9 @@ dependencies:
             - 'actions/checkout@v7'
             - 'actions/setup-python@v7'
             - 'ad-m/github-push-action@master'
-    'codecov/codecov-action@v7.0.0':
-        ref: 'v7.0.0'
-        commit: 'sha1-fb8b3582c8e4def4969c97caa2f19720cb33a72f'
+    'codecov/codecov-action@v7.1.1':
+        ref: 'v7.1.1'
+        commit: 'sha1-303a32d7a59b442fa8d48b6a1cc6825c09c847a5'
         owner_id: 8226205
         repo_id: 200299178
         uses:
