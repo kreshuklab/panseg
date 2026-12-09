@@ -119,7 +119,7 @@ jobs:
           ls ./constructor
 
       - name: Upload Build Artifact
-        uses: actions/upload-artifact@v7.0.1
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: panseg-conda-build
           path: constructor/build.gz
@@ -194,7 +194,7 @@ jobs:
           conda deactivate
 
       - name: Upload Installer Artifact
-        uses: actions/upload-artifact@v7.0.1
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: "panseg-installer-${{ matrix.os }}"
           path: installer/PanSeg*
