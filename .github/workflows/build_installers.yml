@@ -26,7 +26,7 @@ jobs:
           qt: true
 
       - name: Set Up Miniforge
-        uses: conda-incubator/setup-miniconda@v4.0.0
+        uses: conda-incubator/setup-miniconda@v4.1.0
         with:
           miniforge-version: latest
           mamba-version: "*"
@@ -92,7 +92,7 @@ jobs:
         run: ls ./constructor
 
       - name: Set Up Miniforge
-        uses: conda-incubator/setup-miniconda@v4.0.0
+        uses: conda-incubator/setup-miniconda@v4.1.0
         with:
           python-version: 3.12
           miniforge-version: latest
