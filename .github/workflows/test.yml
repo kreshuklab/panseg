@@ -9,6 +9,9 @@ on:
     branches:
       - "main"
 
+permissions:
+  contents: read
+
 jobs:
   test-linux:
     runs-on: ubuntu-22.04
@@ -40,7 +43,7 @@ jobs:
             panseg-models-
 
       - name: Setup Qt headless display
-        uses: pyvista/setup-headless-display-action@v4.3
+        uses: pyvista/setup-headless-display-action@v5.2.0
         with:
           qt: true
 
@@ -99,7 +102,7 @@ jobs:
     # keeps the download code covered on main.
     steps:
       - name: Setup Qt headless display
-        uses: pyvista/setup-headless-display-action@v4.3
+        uses: pyvista/setup-headless-display-action@v5.2.0
         with:
           qt: true
 

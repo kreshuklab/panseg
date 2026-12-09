@@ -1,5 +1,5 @@
 ci:
-  autoupdate_schedule: monthly
+  autoupdate_schedule: quarterly
   autofix_commit_msg: "style(pre-commit.ci): auto fixes"
   autoupdate_commit_msg: "ci(pre-commit.ci): autoupdate"
 
