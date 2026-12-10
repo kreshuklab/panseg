@@ -1,6 +1,7 @@
 import pytest
 import torch
 
+from panseg.functionals.model_geometry.layers import ordered_ops
 from panseg.functionals.training.embeddings import embeddings_to_affinities
 from panseg.functionals.training.model import SpocoNet, UNet2D
 from tests.conftest import IS_CUDA_AVAILABLE
@@ -134,3 +135,20 @@ class TestOutputContract:
         with torch.no_grad():
             model.eval()
             assert torch.equal(model.predict(x), model(x))
+
+
+def test_unet2d_forward_with_batch_renorm():
+    model = UNet2D(1, 1, f_maps=(8, 16), layer_order="ncr")
+    x = torch.randn(2, 1, 32, 32)
+    with torch.no_grad():
+        model.train()
+        assert model(x).shape == (2, 1, 32, 32)
+        model.eval()
+        assert model(x).shape == (2, 1, 32, 32)
+
+
+def test_batch_renorm_is_transparent_to_model_geometry():
+    """Normalisation is childless and spatial-attribute-free: no replay rule."""
+    renorm = UNet2D(1, 1, f_maps=(8, 16), layer_order="ncr")
+    conv_only = UNet2D(1, 1, f_maps=(8, 16), layer_order="cr")
+    assert ordered_ops(renorm) == ordered_ops(conv_only)

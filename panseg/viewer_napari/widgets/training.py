@@ -547,7 +547,7 @@ class Training_Tab:
             )
             return
 
-        layer_order = "bcr"
+        layer_order = "ncr"
         pre_model_path = None
         if pretrained is not None:
             model, model_config, pre_model_path = model_zoo.get_model_by_name(
