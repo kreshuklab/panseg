@@ -125,7 +125,14 @@ class FilterSliceBuilder(SliceBuilder):
         zipped_slices = zip(self.raw_slices, self.label_slices)
         # ignore slices containing too much ignore_index
         filtered_slices = list(filter(ignore_predicate, zipped_slices))
-        # unzip and save slices
+        # unzip and save slices; if no patch survives (e.g. an all-background
+        # label file or labels too sparse for the patch size), keep an empty
+        # grid instead of crashing on `zip(*[])`. The dataset then has length 0
+        # and the training data setup can skip it with a warning.
+        if not filtered_slices:
+            self._raw_slices = []
+            self._label_slices = []
+            return
         raw_slices, label_slices = zip(*filtered_slices)
         self._raw_slices = list(raw_slices)
         self._label_slices = list(label_slices)

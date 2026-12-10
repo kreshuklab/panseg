@@ -508,7 +508,25 @@ def create_datasets(
                 f"Raw dataset '{file_path}' has {num_channels} channels, "
                 f"but in_channels={in_channels} was configured."
             )
+        if len(dataset) == 0:
+            # e.g. an all-background label file, or labels too sparse for this
+            # patch size: every candidate patch failed FilterSliceBuilder. One
+            # such file must not abort training over all the other files.
+            logger.warning(
+                f"Skipping '{file_path}': no {phase} patches survive the label "
+                f"filter with patch_shape={tuple(patch_shape)}. The labels may "
+                "be empty or too sparse; use a smaller patch size if this file "
+                "should contribute."
+            )
+            continue
         datasets.append(dataset)
+    if not datasets and phase == "train":
+        raise ValueError(
+            f"No usable patches in any train file under '{phase_dir}': every "
+            f"file was empty after label filtering with "
+            f"patch_shape={tuple(patch_shape)}. Check the labels or use a "
+            "smaller patch size."
+        )
     return datasets
 
 

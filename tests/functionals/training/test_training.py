@@ -1,5 +1,6 @@
 """Unit tests for training functionality."""
 
+import logging
 import tempfile
 from pathlib import Path
 from typing import Any, Literal
@@ -398,6 +399,46 @@ class TestCreateDatasets:
             datasets = create_datasets(str(temp_path), "val", (1, 64, 64), "2D")
 
             assert len(datasets) == 2
+
+    def test_create_datasets_skips_a_file_with_no_surviving_patches(
+        self, tmp_path, caplog
+    ):
+        """An all-background file is skipped; training still uses the others."""
+        rng = np.random.default_rng(0)
+        train_dir = tmp_path / "train"
+        _write_layout_h5(
+            train_dir / "empty.h5",
+            np.zeros((64, 64), dtype="uint8"),
+            np.zeros((64, 64), dtype="uint8"),
+        )
+        _write_layout_h5(
+            train_dir / "dense.h5",
+            rng.integers(0, 256, size=(64, 64)).astype("uint8"),
+            _dense_label((64, 64)),
+        )
+
+        with caplog.at_level(
+            logging.WARNING, logger="panseg.functionals.training.train"
+        ):
+            datasets = create_datasets(str(tmp_path), "train", (1, 64, 64), "2D")
+
+        assert len(datasets) == 1
+        assert len(datasets[0]) == 1
+        assert "empty.h5" in caplog.text
+
+    def test_create_datasets_raises_clearly_when_every_train_file_is_empty(
+        self, tmp_path
+    ):
+        """All files empty -> one clear error instead of a DataLoader failure."""
+        train_dir = tmp_path / "train"
+        _write_layout_h5(
+            train_dir / "empty.h5",
+            np.zeros((64, 64), dtype="uint8"),
+            np.zeros((64, 64), dtype="uint8"),
+        )
+
+        with pytest.raises(ValueError, match="No usable patches"):
+            create_datasets(str(tmp_path), "train", (1, 64, 64), "2D")
 
     def test_create_datasets_invalid_phase(self):
         """Test creating datasets with invalid phase."""
