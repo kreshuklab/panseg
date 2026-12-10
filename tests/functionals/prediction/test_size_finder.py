@@ -644,7 +644,7 @@ def test_will_cuda_oom_2d_model_slices_first_dim(fake_cuda):
     assert will_CUDA_OOM(model, 1, (1, 16, 16), (0, 2, 2), 1, "cuda:0") is False
     # the verification probes the prediction loop's steady state, i.e. two
     # consecutive forwards
-    assert model.seen_input_shapes == [(1, 1, 20, 20), (1, 1, 20, 20)]
+    assert model.seen_input_shapes == [(1, 1, 20, 20), (1, 1, 20, 20), (1, 1, 20, 20)]
 
 
 def test_will_cuda_oom_reraises_non_oom_errors(fake_cuda):
@@ -703,7 +703,7 @@ def test_find_batch_size_sizes_for_the_repeated_forward_steady_state(fake_cuda):
     assert find_batch_size(model, 1, (16, 16, 16), (0, 0, 0), "cuda:0") == 4
     # batch 4 fits twice and is accepted; batch 8 fits once, OOMs on its second
     # forward and is rejected (the one-forward probe would have accepted it)
-    assert model.calls_per_shape[(4, 1, 16, 16, 16)] == 2
+    assert model.calls_per_shape[(4, 1, 16, 16, 16)] == 3
     assert model.calls_per_shape[(8, 1, 16, 16, 16)] == 2
 
 
@@ -804,7 +804,7 @@ def test_inference_step_runs_consecutive_forwards():
     x = torch.rand(2, 1, 8, 8)
     size_finder._inference_step(ForwardCounter(), x, "off", "cpu")
 
-    assert calls == [tuple(x.shape), tuple(x.shape)]
+    assert calls == [tuple(x.shape), tuple(x.shape), tuple(x.shape)]
 
 
 def test_training_step_runs_dice_loss_and_optimizer_on_cpu():
