@@ -589,18 +589,49 @@ def _training_step(
         del optimizer
 
 
+# Consecutive inference forwards the batch-size probe runs per candidate. The
+# prediction loop runs many forwards at the same shape, so the allocator state
+# of the *second* forward is what has to fit, not only the cold first one.
+INFERENCE_PROBE_FORWARDS = 3
+
+
+def _inference_step(
+    model: nn.Module, x: torch.Tensor, amp: AmpSetting, device: str
+) -> None:
+    """Run consecutive real inference forwards as the memory probe.
+
+    Each forward mirrors the prediction loop: eval mode, ``torch.no_grad()``,
+    the resolved `amp` precision mode. The output is dropped before the next
+    forward, like the loop hands it to the host before the next batch.
+
+    More than one forward is needed for fidelity: the first forward populates
+    and fragments the caching allocator, and the next forward has to satisfy
+    the same allocation sequence from those cached blocks. At the allocator
+    boundary a batch can fit the cold first forward yet OOM on the second one
+    (observed with a large 2D patch: the probe accepted batch 36, the first
+    prediction batch ran, the second OOMed). A one-forward probe measures only
+    the cold peak and reports a batch size the real loop cannot sustain. This
+    mirrors the second step in `_training_step`, which exists for the same
+    steady-state reason.
+    """
+    with torch.no_grad(), amp_context(amp, device):
+        for _ in range(INFERENCE_PROBE_FORWARDS):
+            model(x)
+
+
 def _probe_batch(
     model: nn.Module, x: torch.Tensor, for_training: bool, amp: AmpSetting, device: str
 ) -> None:
-    """Run one inference forward or one real training step as the probe.
+    """Run the inference or training probe for one batch of input `x`.
 
     Runs under the resolved `amp` precision mode, like the compute it measures.
+    An inference probe runs `INFERENCE_PROBE_FORWARDS` consecutive forwards so
+    it sizes for the prediction loop's steady state, not just a cold pass.
     """
     if for_training:
         _training_step(model, x, amp, device)
     else:
-        with torch.no_grad(), amp_context(amp, device):
-            model(x)
+        _inference_step(model, x, amp, device)
 
 
 # Largest batch size the probe search considers
@@ -666,6 +697,11 @@ def find_batch_size(
     eager even when training will use ``torch.compile`` (compilation lowers
     memory, so eager is conservative). The model's parameters and BatchNorm
     running stats are restored bit-exactly after probing.
+
+    With `for_training=False` each candidate runs consecutive inference
+    forwards (`_inference_step`), not a single cold forward: the prediction
+    loop reuses a caching-allocator state fragmented by the previous batch, and
+    a batch that fits the cold pass can OOM on the second one.
 
     Args:
         model (nn.Module): The model to be used for prediction or training.
@@ -752,9 +788,11 @@ def will_CUDA_OOM(
     """Determine if a given batch size will cause an out-of-memory (OOM)
     error on the specified device.
 
-    The verification forward runs the real prediction forward: eval mode,
+    The verification runs the real prediction forwards: eval mode,
     ``torch.no_grad()``, the resolved `amp` precision mode, and the requested
-    channels_last_3d layout.
+    channels_last_3d layout. Like the batch-size probe it runs consecutive
+    forwards, because the prediction loop's steady state can OOM where a single
+    cold forward fits (see `_inference_step`).
 
     Args:
         model (nn.Module): The model to be used for prediction.
@@ -783,14 +821,11 @@ def will_CUDA_OOM(
         OOM_error = False
         x = None
         try:
-            with torch.no_grad(), amp_context(amp, device):
-                x = _to_probe_layout(
-                    torch.randn((batch_size, in_channels) + actual_patch_shape).to(
-                        device
-                    ),
-                    cl3d,
-                )
-                _ = model(x)
+            x = _to_probe_layout(
+                torch.randn((batch_size, in_channels) + actual_patch_shape).to(device),
+                cl3d,
+            )
+            _inference_step(model, x, amp, device)
         except RuntimeError as e:
             if is_oom_error(e, device):
                 OOM_error = True
