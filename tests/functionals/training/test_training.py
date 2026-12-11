@@ -1,5 +1,6 @@
 """Unit tests for training functionality."""
 
+import logging
 import tempfile
 from pathlib import Path
 from typing import Any, Literal
@@ -13,6 +14,7 @@ import yaml
 
 from panseg import FILE_CONFIG_TRAIN_YAML
 from panseg.core.zoo import model_zoo
+from panseg.functionals.model_geometry import model_geometry
 from panseg.functionals.training.augs import Augmenter
 from panseg.functionals.training.h5dataset import HDF5Dataset, resolve_dataset_layouts
 from panseg.functionals.training.losses import DiceLoss
@@ -398,6 +400,46 @@ class TestCreateDatasets:
 
             assert len(datasets) == 2
 
+    def test_create_datasets_skips_a_file_with_no_surviving_patches(
+        self, tmp_path, caplog
+    ):
+        """An all-background file is skipped; training still uses the others."""
+        rng = np.random.default_rng(0)
+        train_dir = tmp_path / "train"
+        _write_layout_h5(
+            train_dir / "empty.h5",
+            np.zeros((64, 64), dtype="uint8"),
+            np.zeros((64, 64), dtype="uint8"),
+        )
+        _write_layout_h5(
+            train_dir / "dense.h5",
+            rng.integers(0, 256, size=(64, 64)).astype("uint8"),
+            _dense_label((64, 64)),
+        )
+
+        with caplog.at_level(
+            logging.WARNING, logger="panseg.functionals.training.train"
+        ):
+            datasets = create_datasets(str(tmp_path), "train", (1, 64, 64), "2D")
+
+        assert len(datasets) == 1
+        assert len(datasets[0]) == 1
+        assert "empty.h5" in caplog.text
+
+    def test_create_datasets_raises_clearly_when_every_train_file_is_empty(
+        self, tmp_path
+    ):
+        """All files empty -> one clear error instead of a DataLoader failure."""
+        train_dir = tmp_path / "train"
+        _write_layout_h5(
+            train_dir / "empty.h5",
+            np.zeros((64, 64), dtype="uint8"),
+            np.zeros((64, 64), dtype="uint8"),
+        )
+
+        with pytest.raises(ValueError, match="No usable patches"):
+            create_datasets(str(tmp_path), "train", (1, 64, 64), "2D")
+
     def test_create_datasets_invalid_phase(self):
         """Test creating datasets with invalid phase."""
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -582,6 +624,10 @@ class TestUnetTraining:
 
         mock_model_desc.assert_called_once()
         assert mock_model_desc.call_args.kwargs["final_sigmoid"] is False
+        # the description is built from the architecture's geometry, resolved once
+        geometry = mock_model_desc.call_args.kwargs["geometry"]
+        assert geometry.min_input == (4, 4, 4)
+        assert geometry.halo == (24, 24, 24)
         assert (tmp_path / model_name / "test_in.npy").exists()
         assert (tmp_path / model_name / "test_out.npy").exists()
 
@@ -808,7 +854,6 @@ class TestUnetTraining:
                     )
 
     @patch("panseg.functionals.training.train.test_model")
-    @patch("panseg.functionals.training.train.isinstance")
     @patch("panseg.functionals.training.train.make_model_description")
     @patch("panseg.functionals.training.train.DataLoader")
     @patch("panseg.functionals.training.train.ConcatDataset")
@@ -821,8 +866,10 @@ class TestUnetTraining:
     @patch("panseg.functionals.training.train.Adam")
     @patch("panseg.functionals.training.train.ReduceLROnPlateau")
     @patch("panseg.functionals.training.train.find_batch_size")
+    @patch("panseg.functionals.training.train.model_geometry")
     def test_unet_training_multi_gpu(
         self,
+        mock_model_geometry,
         mock_find_batch_size,
         mock_reduce_lr,
         mock_adam,
@@ -835,11 +882,17 @@ class TestUnetTraining:
         mock_concat,
         mock_data_loader,
         mock_description,
-        mock_isinstance,
         mock_test_model,
         tmp_path,
     ):
         """Test UNet training with multiple GPUs."""
+
+        # The mocked UNet2D stands in for the configured architecture. Geometry
+        # is derived from real modules only (an opaque mock would be refused),
+        # so hand the run the geometry of the architecture it replaces.
+        mock_model_geometry.return_value = model_geometry(
+            UNet2D(in_channels=1, out_channels=2, f_maps=(16, 32))
+        )
 
         # Mock DataParallel to avoid CUDA initialization
         mock_device_count.return_value = 2
@@ -871,13 +924,11 @@ class TestUnetTraining:
 
         mock_data_loader.return_value = [
             (
-                # torch.from_numpy(np.random.rand(1, 1, 64, 64)).type(torch.float32),
-                mock_parallel_model,
+                # a real batch: the packaged test tensor is squeezed/padded
+                torch.zeros(1, 1, 1, 64, 64),
                 None,
             )
         ]
-
-        mock_isinstance.return_value = False
 
         mock_find_batch_size.return_value = 1
 

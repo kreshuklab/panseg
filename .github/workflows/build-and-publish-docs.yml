@@ -27,12 +27,12 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Qt headless display
-        uses: pyvista/setup-headless-display-action@v4.3
+        uses: pyvista/setup-headless-display-action@v5.2.0
         with:
           qt: true
 
       - name: Set Up Miniforge
-        uses: conda-incubator/setup-miniconda@v4.0.0
+        uses: conda-incubator/setup-miniconda@v4.1.0
         with:
           python-version: 3.12
           miniforge-version: latest

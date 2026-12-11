@@ -4,12 +4,14 @@ on:
   pull_request:
     types: [opened, edited, reopened, synchronize]
 
+permissions: {}
+
 jobs:
   lint_pr_title:
     runs-on: ubuntu-latest
+    env:
+      PR_TITLE: ${{ github.event.pull_request.title }}
     steps:
-      - uses: actions/checkout@v7.0.1
-
       # Install commitlint and the conventional config
       # Ref: https://github.com/conventional-changelog/commitlint/blob/27dad55a69e7c531e2c57a3b1db7ead40fa3a304/%40commitlint/config-conventional/README.md?plain=1#L11-L12
       - name: Install Commitlint
@@ -20,6 +22,4 @@ jobs:
       # Lint the PR title against Conventional Commits
       # Ref: https://commitlint.js.org/reference/cli.html
       - name: Lint PR title
-        run: |
-          echo "${{ github.event.pull_request.title }}" \
-          | npx commitlint --config commitlint.config.js
+        run: printf '%s\n' "$PR_TITLE" | npx commitlint --config commitlint.config.js

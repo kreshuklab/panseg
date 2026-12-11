@@ -9,6 +9,9 @@ on:
     branches:
       - "main"
 
+permissions:
+  contents: read
+
 jobs:
   test-linux:
     runs-on: ubuntu-22.04
@@ -35,26 +38,18 @@ jobs:
           path: |
             ~/.panseg_models
             ~/.cache/bioimageio
-            ~/.cache/pooch
           key: panseg-models-${{ steps.model-zoo-key.outputs.hash }}
           restore-keys: |
             panseg-models-
 
       - name: Setup Qt headless display
-        uses: pyvista/setup-headless-display-action@v4.3
+        uses: pyvista/setup-headless-display-action@v5.2.0
         with:
           qt: true
 
-      # mkl 2026.2.0 lacks libmkl_gf_lp64 on Linux, so numpy aborts on import
-      # (conda-forge/intel_repack-feedstock#145). Remove once that build is marked broken.
-      - name: Pin mkl below 2026.2 on Linux (temporary)
-        if: runner.os == 'Linux'
-        run: |
-          sed -i 's/^dependencies:$/dependencies:\n  - mkl<2026.2/' environment-dev.yaml
-
       # Set up Miniconda
       - name: Set Up Miniforge
-        uses: conda-incubator/setup-miniconda@v4.0.0
+        uses: conda-incubator/setup-miniconda@v4.1.0
         with:
           python-version: 3.12
           miniforge-version: latest
@@ -79,6 +74,58 @@ jobs:
 
       # Upload Codecov report
       - name: Upload coverage reports to Codecov
-        uses: codecov/codecov-action@v7.0.0
+        uses: codecov/codecov-action@v7.1.1
+        with:
+          flags: linux
+        env:
+          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+
+  # Pull requests only run test-linux; commits on main are also tested here,
+  # so coverage on main includes the platform-specific code paths.
+  test-windows-macos:
+    if: github.event_name != 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            flag: windows
+          - os: macos-latest
+            flag: macos
+    runs-on: ${{ matrix.os }}
+
+    defaults:
+      run:
+        shell: bash -el {0}
+
+    # No model cache, unlike test-linux: downloading the models on every run
+    # keeps the download code covered on main.
+    steps:
+      - name: Setup Qt headless display
+        uses: pyvista/setup-headless-display-action@v5.2.0
+        with:
+          qt: true
+
+      - name: Checkout Repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Set Up Miniforge
+        uses: conda-incubator/setup-miniconda@v4.1.0
+        with:
+          python-version: 3.12
+          miniforge-version: latest
+          mamba-version: "*"
+          channels: local,conda-forge
+          environment-file: "environment-dev.yaml"
+          activate-environment: "panseg-dev"
+          conda-remove-defaults: true
+
+      - name: Run Tests with Pytest
+        run: pytest --cov --cov-report=xml --durations=10
+
+      - name: Upload coverage reports to Codecov
+        uses: codecov/codecov-action@v7.1.1
+        with:
+          flags: ${{ matrix.flag }}
         env:
           CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}

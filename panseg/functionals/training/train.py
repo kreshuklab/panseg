@@ -2,7 +2,7 @@ import gc
 import logging
 from contextlib import chdir
 from pathlib import Path
-from typing import Literal, Optional, TypeVar
+from typing import Literal
 
 import numpy as np
 import torch
@@ -19,10 +19,14 @@ from panseg import (
     PATH_TRAIN_TEMPLATE,
 )
 from panseg.core.zoo import model_zoo
+from panseg.functionals.model_geometry import model_geometry
 from panseg.functionals.precision import AmpSetting, validate_amp
 from panseg.functionals.prediction.utils.size_finder import find_batch_size
 from panseg.functionals.training.augs import Augmenter
-from panseg.functionals.training.biio import make_model_description
+from panseg.functionals.training.biio import (
+    make_model_description,
+    pad_to_effective_minimum,
+)
 from panseg.functionals.training.h5dataset import HDF5Dataset
 from panseg.functionals.training.losses import DiceLoss
 from panseg.functionals.training.model import UNet2D, UNet3D
@@ -31,13 +35,11 @@ from panseg.functionals.training.trainer import UNetTrainer, load_pretrained_wei
 logger = logging.getLogger(__name__)
 
 
-_T = TypeVar("_T", np.ndarray, torch.Tensor)
-
 ZMUV_EPS = 1e-6
 """Epsilon of the `ZeroMeanUnitVarianceDescr` preprocessing declared for the input."""
 
 
-def zero_mean_unit_variance(x: _T) -> _T:
+def zero_mean_unit_variance[T: (np.ndarray, torch.Tensor)](x: T) -> T:
     """Apply the input preprocessing declared in the model description.
 
     Mirrors `ZeroMeanUnitVarianceDescr()` with its default kwargs (normalize all
@@ -99,8 +101,8 @@ def create_model_config(
     sparse,
     f_maps,
     max_num_iters,
-    pre_trained: Optional[Path] = None,
-    val_stride_shape: Optional[tuple[int, int, int]] = None,
+    pre_trained: Path | None = None,
+    val_stride_shape: tuple[int, int, int] | None = None,
 ):
     """Write training config to yaml file."""
 
@@ -150,7 +152,7 @@ def unet_training(
     output_type: str = "",
     description: str = "",
     resolution: tuple[float, float, float] = (1.0, 1.0, 1.0),
-    pre_trained: Optional[Path] = None,
+    pre_trained: Path | None = None,
     layer_order: str = "bcr",
     authors: list[str] | None = None,
     additional_citations: list[str] | None = None,
@@ -182,8 +184,8 @@ def unet_training(
             number of predicted output channels, i.e. the number of
             semantic classes the model learns to predict.
         feature_maps: model capacity: number of feature maps in the first
-            encoder level; deeper levels follow the geometric progression
-            ``f^k`` with k=1..4. A sequence defines each encoder level size explicitly.
+            encoder level; deeper levels double in size
+            ``f*2^k`` with k=0..3. A sequence defines each encoder level size explicitly.
         patch_size: training patch shape ``(z, y, x)``. Training patches are
             extracted with half the patch shape as stride (overlapping),
             validation patches on a non-overlapping grid (see
@@ -209,8 +211,9 @@ def unet_training(
             its architecture (channels, feature maps, layer order) must match
             the configured model.
         layer_order: composition of the network's conv blocks as one-letter
-            codes (``b``/``g`` batch/group norm, ``c`` conv, ``r``/``l``/``e``
-            ReLU/LeakyReLU/ELU), e.g. ``"bcr"`` = batchnorm+conv+ReLU.
+            codes (``b``/``g``/``n`` batch/group/batch-renorm norm, ``c`` conv,
+            ``r``/``l``/``e`` ReLU/LeakyReLU/ELU), e.g. ``"bcr"`` =
+            batchnorm+conv+ReLU, ``"ncr"`` = batch renormalization+conv+ReLU.
         authors: model authors, one entry per author, either ``"Name"`` or
             ``"Name <email>"``; recorded in the packaged model metadata.
         additional_citations: citations added alongside PanSeg's built-in
@@ -390,6 +393,8 @@ def unet_training(
     net.load_state_dict(torch.load(weights, map_location="cpu", weights_only=True))
     net.eval()
 
+    geometry = model_geometry(net)
+
     # Obtain and save test in- and output for biio.
     # test_in is stored un-normalized: the model description declares
     # ZeroMeanUnitVariance preprocessing, which bioimageio.core applies to the test
@@ -402,12 +407,18 @@ def unet_training(
     # bioimageIO needs a single sample; keep the packaged tensors small
     test_in = test_in[:1]
 
-    if isinstance(net, UNet2D):
+    if geometry.is_2d:
         # remove the singleton z-dimension from the input
         # Extra dim was only added in the panseg loader for the augmentations
         # Stored data and model are true 2D models
         # Note the loader adds a batch dimension
         test_in = torch.squeeze(test_in, dim=-3)
+
+    # The description declares `geometry.effective_min_input` as the input
+    # minimum (at least 2 * halo + 1 on halo axes), which can exceed the
+    # training patch; `bioimageio.spec` rejects a test tensor below it or off
+    # its `min + n * step` grid.
+    test_in = pad_to_effective_minimum(test_in, geometry)
 
     with torch.no_grad():
         # probabilities: `test_out` must match the output of the exported
@@ -416,13 +427,6 @@ def unet_training(
 
     np.save(checkpoint_dir / "test_in.npy", test_in.numpy())
     np.save(checkpoint_dir / "test_out.npy", test_out.detach().cpu().numpy())
-
-    try:
-        axis_min_sizes = np.min(
-            (model_zoo.compute_3D_halo_for_pytorch3dunet(net), patch_size), axis=0
-        )
-    except ValueError:
-        axis_min_sizes = patch_size
 
     # Release everything the training run still holds before bioimageIO
     # validation: `test_model` instantiates a second full model on the training
@@ -442,8 +446,7 @@ def unet_training(
             out_channels=out_channels,
             feature_maps=feature_maps,
             final_sigmoid=final_sigmoid,
-            axis_min_sizes=axis_min_sizes,
-            dimensionality=dimensionality,
+            geometry=geometry,
             layer_order=layer_order,
             modality=modality,
             output_type=output_type,
@@ -469,7 +472,7 @@ def create_datasets(
     phase: Literal["train", "val"],
     patch_shape: tuple[int, int, int],
     dimensionality: Literal["2D", "3D"],
-    in_channels: Optional[int] = None,
+    in_channels: int | None = None,
     stride_shape: tuple[int, int, int] | None = None,
 ):
     """
@@ -505,7 +508,25 @@ def create_datasets(
                 f"Raw dataset '{file_path}' has {num_channels} channels, "
                 f"but in_channels={in_channels} was configured."
             )
+        if len(dataset) == 0:
+            # e.g. an all-background label file, or labels too sparse for this
+            # patch size: every candidate patch failed FilterSliceBuilder. One
+            # such file must not abort training over all the other files.
+            logger.warning(
+                f"Skipping '{file_path}': no {phase} patches survive the label "
+                f"filter with patch_shape={tuple(patch_shape)}. The labels may "
+                "be empty or too sparse; use a smaller patch size if this file "
+                "should contribute."
+            )
+            continue
         datasets.append(dataset)
+    if not datasets and phase == "train":
+        raise ValueError(
+            f"No usable patches in any train file under '{phase_dir}': every "
+            f"file was empty after label filtering with "
+            f"patch_shape={tuple(patch_shape)}. Check the labels or use a "
+            "smaller patch size."
+        )
     return datasets
 
 

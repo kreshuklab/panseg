@@ -3,10 +3,12 @@
 import itertools
 import shutil
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 from xml.etree import ElementTree
 
+import h5py
 import numpy as np
 import pytest
 import skimage.transform as skt
@@ -14,6 +16,7 @@ import tifffile
 import torch
 import yaml
 from napari.layers import Image, Labels, Shapes
+from skimage.segmentation import find_boundaries
 
 from panseg.core.image import SemanticType
 from panseg.io.io import smart_load
@@ -28,6 +31,11 @@ IS_CUDA_AVAILABLE = torch.cuda.is_available()
 requires_cuda = pytest.mark.skipif(
     not IS_CUDA_AVAILABLE, reason="CUDA required for this test"
 )
+
+
+def layer_unit_names(layer) -> list[str]:
+    """Returns the units of a napari layer as they render, e.g. "micrometer"."""
+    return [str(unit) for unit in layer.units]
 
 
 @pytest.fixture
@@ -201,6 +209,62 @@ def raw_cell_3d_100x128x128(raw_zcyx_75x2x75x75):
 @pytest.fixture
 def raw_cell_2d_96x96(raw_cell_3d_100x128x128):
     return raw_cell_3d_100x128x128[48]
+
+
+@dataclass(frozen=True)
+class LabelledVolume:
+    """A raw image with its ground-truth labels, at the voxel size (ZYX, µm) of
+    the models it suits. Crop or cast, don't write to, the shared arrays."""
+
+    raw: np.ndarray
+    label: np.ndarray
+    voxel_size: tuple[float, float, float]
+
+
+def _load_labelled_volume(path: Path) -> LabelledVolume:
+    with h5py.File(path, "r") as f:
+        return LabelledVolume(
+            raw=f["raw"][...],
+            label=f["label"][...],
+            voxel_size=tuple(float(s) for s in f["raw"].attrs["element_size_um"]),
+        )
+
+
+@pytest.fixture(scope="session")
+def ovule_cells() -> LabelledVolume:
+    """Arabidopsis ovule cell walls, confocal, (32, 128, 128) uint8 at
+    (0.235, 0.15, 0.15) µm: the data of PanSeg's confocal ovule models."""
+    return _load_labelled_volume(TEST_FILES / "sample_ovule.h5")
+
+
+@pytest.fixture(scope="session")
+def ovule_nuclei() -> LabelledVolume:
+    """Arabidopsis ovule nuclei (TO-PRO-3), confocal, (100, 100, 100) uint8 at
+    (0.284, 0.127, 0.127) µm: stack 1135, held out from PanSeg's nuclei models."""
+    return _load_labelled_volume(TEST_FILES / "data" / "train" / "1135_mini.h5")
+
+
+@pytest.fixture(scope="session")
+def shoot_meristem_cells() -> LabelledVolume:
+    """Arabidopsis shoot apical meristem cell walls, confocal, (100, 128, 128)
+    uint8 at 0.25 µm: a stack emotional-cricket was validated, not trained, on."""
+    return _load_labelled_volume(TEST_FILES / "model_data" / "shoot_meristem_cells.h5")
+
+
+@pytest.fixture(scope="session")
+def lateral_root_cells() -> LabelledVolume:
+    """Arabidopsis lateral root primordium cell walls, light-sheet,
+    (32, 192, 192) uint8 at (0.25, 0.1625, 0.1625) µm: from the test set of
+    PanSeg's light-sheet models."""
+    return _load_labelled_volume(TEST_FILES / "model_data" / "lateral_root_cells.h5")
+
+
+def wall_contrast(prediction: np.ndarray, label: np.ndarray) -> float:
+    """How much higher a boundary prediction is on the walls between labelled
+    cells than inside them; well above 0 when a model finds the walls."""
+    walls = find_boundaries(label, mode="thick")
+    cells = (label > 0) & ~walls
+    return float(prediction[walls].mean() - prediction[cells].mean())
 
 
 @pytest.fixture
@@ -806,3 +870,233 @@ def write_still_tiff(
         layout="YX" if len(shape) == 2 else "ZYX",
     )
     return path
+
+
+# Small UNet3D used to build local BioImage.IO model packages at test time, so
+# BioImage.IO loading and prediction can be tested without any network access.
+MOCK_UNET_KWARGS = {
+    "in_channels": 1,
+    "out_channels": 1,
+    "final_sigmoid": True,
+    "f_maps": [8, 16],
+    "layer_order": "bcr",
+}
+
+
+@pytest.fixture
+def mock_biio_package(tmp_path, request) -> Path:
+    """Local BioImage.IO package of a tiny UNet3D with fixed (8, 32, 32) input axes.
+
+    The callable is the probabilities subclass, matching what `biio.py`
+    exports: published models emit [0, 1] probabilities, not logits.
+
+    Parametrize indirectly with True to save the weights in PyTorch's legacy
+    (non-zip) format, as some published models do.
+    """
+    from contextlib import chdir
+
+    from bioimageio.spec.model.v0_5 import (
+        ArchitectureFromLibraryDescr,
+        AxisId,
+        BatchAxis,
+        ChannelAxis,
+        Identifier,
+        InputTensorDescr,
+        IntervalOrRatioDataDescr,
+        ModelDescr,
+        OutputTensorDescr,
+        PytorchStateDictWeightsDescr,
+        SizeReference,
+        SpaceInputAxis,
+        SpaceOutputAxisWithHalo,
+        TensorId,
+        Version,
+        WeightsDescr,
+    )
+
+    from panseg.functionals.training.model import UNet3D
+
+    torch.manual_seed(0)
+    model = UNet3D(**MOCK_UNET_KWARGS)
+    torch.save(
+        model.state_dict(),
+        tmp_path / "weights.pytorch",
+        _use_new_zipfile_serialization=not getattr(request, "param", False),
+    )
+
+    def space_input(axis_id: str, size: int) -> SpaceInputAxis:
+        return SpaceInputAxis(
+            id=AxisId(axis_id), size=size, scale=1.0, unit="micrometer"
+        )
+
+    def space_output(axis_id: str, halo: int) -> SpaceOutputAxisWithHalo:
+        return SpaceOutputAxisWithHalo(
+            id=AxisId(axis_id),
+            size=SizeReference(tensor_id=TensorId("input"), axis_id=AxisId(axis_id)),
+            scale=1.0,
+            unit="micrometer",
+            halo=halo,
+        )
+
+    with chdir(tmp_path):
+        desc = ModelDescr(
+            name="mock-unet3d-fixed-size",
+            description="Tiny UNet3D built at test time; no network access.",
+            inputs=[
+                InputTensorDescr(
+                    id=TensorId("input"),
+                    axes=[
+                        BatchAxis(),
+                        ChannelAxis(channel_names=[Identifier("ch0")]),
+                        space_input("z", 8),
+                        space_input("y", 32),
+                        space_input("x", 32),
+                    ],
+                    data=IntervalOrRatioDataDescr(type="float32"),
+                )
+            ],
+            outputs=[
+                OutputTensorDescr(
+                    id=TensorId("output"),
+                    axes=[
+                        BatchAxis(),
+                        ChannelAxis(channel_names=[Identifier("out_ch0")]),
+                        space_output("z", 1),
+                        space_output("y", 2),
+                        space_output("x", 2),
+                    ],
+                    data=IntervalOrRatioDataDescr(type="float32"),
+                )
+            ],
+            weights=WeightsDescr(
+                pytorch_state_dict=PytorchStateDictWeightsDescr(
+                    source=Path("weights.pytorch"),
+                    architecture=ArchitectureFromLibraryDescr(
+                        import_from="panseg.functionals.training.model",
+                        callable="UNet3DProbabilities",
+                        kwargs=MOCK_UNET_KWARGS,
+                    ),
+                    pytorch_version=Version(torch.__version__),
+                )
+            ),
+        )
+        package = tmp_path / "mock_model.zip"
+        desc.package(package)
+    return package
+
+
+# Geometry of `mock_biio_package_parameterized`: inputs of (16, 32, 64) plus any
+# multiple of 8, and halos of (4, 8, 12).
+MOCK_PARAMETERIZED_GEOMETRY = {
+    "min_input": (16, 32, 64),
+    "increment": (8, 8, 8),
+    "halo": (4, 8, 12),
+}
+
+
+@pytest.fixture
+def mock_biio_package_parameterized(tmp_path, ovule_cells) -> Path:
+    """Local BioImage.IO package of a tiny UNet3D exported by PanSeg, so its
+    input axes are parameterized and its output axes declare halos.
+
+    The test input is a crop of the ovule image and the test output is the
+    model's own prediction of it, so the package passes bioimageio.core's test.
+    """
+    from contextlib import chdir
+
+    from bioimageio.core import create_prediction_pipeline
+    from bioimageio.core.digest_spec import get_test_inputs
+    from bioimageio.core.prediction import predict
+
+    from panseg.functionals.model_geometry import ModelGeometry
+    from panseg.functionals.training.biio import make_model_description
+    from panseg.functionals.training.model import UNet3D
+
+    torch.manual_seed(0)
+    model = UNet3D(**MOCK_UNET_KWARGS)
+    torch.save(model.state_dict(), tmp_path / "weights.pytorch")
+    test_in = ovule_cells.raw[8:24, 48:80, 32:96].astype(np.float32)
+    np.save(tmp_path / "test_in.npy", test_in[None, None])
+    # a placeholder until the model has predicted the test input; the spec
+    # rejects one of zeros
+    np.save(tmp_path / "test_out.npy", test_in[None, None])
+
+    def describe():
+        return make_model_description(
+            weights=Path("weights.pytorch"),
+            model_name="mock-unet3d-parameterized",
+            in_channels=1,
+            out_channels=1,
+            feature_maps=MOCK_UNET_KWARGS["f_maps"],
+            final_sigmoid=MOCK_UNET_KWARGS["final_sigmoid"],
+            geometry=ModelGeometry(**MOCK_PARAMETERIZED_GEOMETRY, is_2d=False),
+            layer_order=MOCK_UNET_KWARGS["layer_order"],
+            modality="confocal",
+            output_type="boundaries",
+            description="Tiny UNet3D built at test time; no network access.",
+            resolution=(1.0, 1.0, 1.0),
+            test_in=tmp_path / "test_in.npy",
+            test_out=tmp_path / "test_out.npy",
+            panseg_config=Path("weights.pytorch"),
+        )
+
+    with chdir(tmp_path):
+        desc = describe()
+        pipeline = create_prediction_pipeline(desc, devices=["cpu"])
+        output = predict(model=pipeline, inputs=get_test_inputs(desc))
+        pipeline.unload()
+        test_out = next(iter(output.members.values())).data.to_numpy()
+        np.save(tmp_path / "test_out.npy", test_out.astype(np.float32))
+
+        package = tmp_path / "mock_model.zip"
+        describe().package(package)
+    return package
+
+
+# Trimmed entries of the Hypha model list: two share a name, one has malformed
+# tags, and the last two are not models PanSeg can list.
+HYPHA_MODEL_LIST = [
+    {
+        "alias": "efficient-chipmunk",
+        "type": "model",
+        "manifest": {"name": "PlantSeg Plant Nuclei 3D UNet", "tags": ["plantseg"]},
+    },
+    {
+        "alias": "affable-shark",
+        "type": "model",
+        "manifest": {"name": "NucleiSegmentationBoundaryModel", "tags": ["nuclei"]},
+    },
+    {
+        "alias": "hiding-tiger",
+        "type": "model",
+        "manifest": {"name": "NucleiSegmentationBoundaryModel", "tags": []},
+    },
+    {
+        "alias": "odd-tags",
+        "type": "model",
+        "manifest": {"name": "Odd Tags", "tags": "plantseg"},
+    },
+    {"alias": "some-dataset", "type": "dataset", "manifest": {"name": "Data"}},
+    {"type": "model", "manifest": {"name": "No Alias"}},
+]
+
+
+@pytest.fixture
+def offline_bioimageio_zoo(monkeypatch, mocker, tmp_path):
+    """Serve the BioImage.IO model list from memory and cache it in `tmp_path`.
+
+    Returns the mocked `fetch_json`; set its `return_value` or `side_effect` to
+    change what BioImage.IO answers. The shared model zoo is restored afterwards.
+    """
+    import panseg.core.zoo as zoo_module
+    from panseg.core.zoo import model_zoo
+
+    monkeypatch.setattr(
+        zoo_module,
+        "PATH_BIOIMAGE_IO_MODEL_LIST",
+        tmp_path / "bioimageio_models.json",
+    )
+    for attr in ("_bioimageio_zoo_collection", "_bioimageio_zoo_all_model_url_dict"):
+        monkeypatch.setattr(model_zoo, attr, getattr(model_zoo, attr))
+    monkeypatch.delattr(model_zoo, "models_bioimageio", raising=False)
+    return mocker.patch.object(zoo_module, "fetch_json", return_value=HYPHA_MODEL_LIST)

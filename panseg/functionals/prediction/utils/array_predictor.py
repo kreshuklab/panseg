@@ -7,6 +7,7 @@ import tqdm
 from torch import nn
 from torch.utils.data import DataLoader, Dataset
 
+from panseg.functionals.model_geometry import is_2d_model
 from panseg.functionals.precision import (
     AmpMode,
     AmpSetting,
@@ -21,7 +22,6 @@ from panseg.functionals.prediction.utils.array_dataset import (
 from panseg.functionals.prediction.utils.size_finder import (
     channels_last_3d_enabled,
     find_batch_size,
-    is_2d_model,
     is_oom_error,
     will_CUDA_OOM,
 )
@@ -43,10 +43,10 @@ class ArrayPredictor:
     within available system RAM. For large datasets that do not fit in memory, consider using
     `LazyPredictor` instead.
 
-    If a batch does not fit on the device during the prediction loop (the one-off probe can be
-    optimistic because repeated forwards can fragment the caching allocator), the run restarts
-    with half the batch size, down to batch size 1. If batch size 1 does not fit either,
-    prediction fails with the patch, halo, and batch size in the error message.
+    If a batch does not fit on the device during the prediction loop (the probe can still be
+    optimistic on some machines), the run restarts with half the batch size, down to batch
+    size 1. If batch size 1 does not fit either, prediction fails with the patch, halo, and
+    batch size in the error message.
 
     Based on pytorch-3dunet StandardPredictor:
     https://github.com/wolny/pytorch-3dunet/blob/master/pytorch3dunet/unet3d/predictor.py
@@ -287,6 +287,9 @@ class ArrayPredictor:
                 if not is_oom_error(error, self.device):
                     raise
                 smaller_batch_size = batch_size // 2
+                if self.tracker is not None:
+                    self.tracker.progress -= 1
+
                 if smaller_batch_size < 1:
                     raise RuntimeError(
                         f"Prediction ran out of memory on {self.device} for "
