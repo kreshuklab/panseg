@@ -29,8 +29,8 @@ from panseg.io.voxelsize import VoxelSize
 from tests.conftest import (
     TIMESERIES_PROPS_KNOWN_T_SPACING,
     TIMESERIES_PROPS_UNKNOWN_T_SPACING,
-    requires_clearscale,
     layer_unit_names,
+    requires_clearscale,
     write_still_tiff,
 )
 
