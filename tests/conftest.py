@@ -57,19 +57,6 @@ def tensor_to_spy(monkeypatch):
     return calls
 
 
-try:
-    import clearscale  # noqa: F401
-
-    HAS_CLEARSCALE = True
-except ImportError:
-    # OME-Zarr tests skip when clearscale is unavailable.
-    HAS_CLEARSCALE = False
-
-requires_clearscale = pytest.mark.skipif(
-    not HAS_CLEARSCALE, reason="clearscale not installed"
-)
-
-
 @pytest.fixture
 def napari_raw():
     data = np.random.rand(10, 10, 10)

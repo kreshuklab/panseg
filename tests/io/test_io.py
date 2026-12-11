@@ -16,7 +16,6 @@ from panseg.io.mesh import create_mesh
 from panseg.io.tiff import create_tiff
 from panseg.io.voxelsize import VoxelSize
 from panseg.io.zarr import create_zarr, list_zarr_keys
-from tests.conftest import requires_clearscale
 
 OME_EXAMPLES = (
     Path(__file__).resolve().parent.parent / "resources" / "ome_tiff_examples"
@@ -69,7 +68,6 @@ class TestIO:
             "Data read from HDF5 file is not equal to the original data"
         )
 
-    @requires_clearscale
     def test_create_read_zarr(self, path_zarr):
         from panseg.io.zarr import (
             create_zarr,

@@ -15,8 +15,6 @@ Notes:
    the store; foreign stores whose root is the image group are read without
    a key. A segmentation is written as a label image below its parent image
    group (``<key>/labels/<name>``) and addressed by that path.
-4. `clearscale` is imported lazily, only when NGFF data is loaded or written.
-   Store detection and image-group discovery work without it.
 """
 
 import logging
@@ -27,6 +25,8 @@ from typing import Any
 import numpy as np
 import zarr
 
+from clearscale import ChildRef, GroupKind, Multiscale, OmeZarrGroup, Scale
+from clearscale.ome_zarr import ImageLabel, MultiscaleProperties
 from panseg.io.voxelsize import VoxelSize
 
 logger = logging.getLogger(__name__)
@@ -114,19 +114,6 @@ _PANSEG_TIME_UNITS_TO_NGFF = {
 }
 
 
-def _import_clearscale():
-    """Import clearscale, with a helpful error when it is missing."""
-    try:
-        import clearscale
-    except ImportError as err:
-        raise ImportError(
-            "OME-Zarr support requires the 'clearscale' package "
-            "(https://github.com/ilastik/clearscale). Install it into the "
-            "active environment, e.g. with 'pip install clearscale'."
-        ) from err
-    return clearscale
-
-
 def _validate_ome_zarr_file(path: Path) -> None:
     """Check that the path exists and is named as a zarr store."""
     assert path.exists(), f"File not found: {path}"
@@ -142,17 +129,22 @@ def _ngff_metadata(attrs: dict, key: str) -> bool:
 
 
 def _is_image_group(group: zarr.Group) -> bool:
-    """Check if a group carries OME-NGFF multiscale metadata.
+    """Check if a group carries valid OME-NGFF multiscale metadata.
 
-    Labels containers (v0.5 `ome` with `labels` but no `multiscales`) are
-    not image groups.
+    A group whose multiscale metadata exists but is rejected by clearscale
+    (invalid or unsupported) is not an image group and falls back to the
+    native zarr readers. Labels containers (v0.5 `ome` with `labels` but no
+    `multiscales`) are not image groups.
     """
-    return _ngff_metadata(dict(group.attrs), "multiscales")
+    return bool(OmeZarrGroup.from_group(group, shape_source="singletons").multiscales)
 
 
 def _is_label_group(group: zarr.Group) -> bool:
     """Check if an image group is a label image (carries `image-label`)."""
-    return _ngff_metadata(dict(group.attrs), "image-label")
+    return any(
+        ms.ome.image_label is not None
+        for ms in OmeZarrGroup.from_group(group, shape_source="singletons").multiscales
+    )
 
 
 def _find_image_groups(group: zarr.Group, prefix: str = "") -> list[tuple[str, bool]]:
@@ -231,8 +223,6 @@ def _resolve_image_group_path(path: Path, key: str | None) -> tuple[zarr.Group, 
 
 def _get_ome_zarr_image(path: Path, key: str | None) -> tuple[zarr.Array, Any]:
     """Return the base-level array and its Multiscale metadata of an image."""
-    _import_clearscale()
-    from clearscale import OmeZarrGroup
 
     _validate_ome_zarr_file(path)
     root, group_path = _resolve_image_group_path(path, key)
@@ -293,7 +283,7 @@ def read_ome_zarr_axis_order(path: Path, key: str | None = None) -> str | None:
         usable NGFF axes (missing or unknown axis names).
     """
     _, multiscale = _get_ome_zarr_image(path, key)
-    axes = list(multiscale[next(iter(multiscale))].ome_zarr_axes)
+    axes = list(multiscale.axes)
     if not axes or not all(axis in _NGFF_AXES for axis in axes):
         warnings.warn(f"Unsupported NGFF axes {axes} in {path}.")
         return None
@@ -325,10 +315,10 @@ def read_ome_zarr_voxel_size(path: Path, key: str | None) -> VoxelSize:
         VoxelSize: The voxel size of the image.
     """
     _, multiscale = _get_ome_zarr_image(path, key)
-    scale = multiscale[next(iter(multiscale))]
+    scale = multiscale.first_value
 
     axes = scale.ome_zarr_axes
-    if not any(axes[axis].unit for axis in axes if axes[axis].type == "space"):
+    if not any(scale.unit[axis] for axis in axes if axes[axis].type == "space"):
         warnings.warn(f"Voxel size not found in {path}.")
         return VoxelSize()
 
@@ -336,7 +326,7 @@ def read_ome_zarr_voxel_size(path: Path, key: str | None) -> VoxelSize:
     units = []
     for axis in "zyx":
         if axis in axes and axes[axis].type == "space":
-            unit = str(axes[axis].unit or "")
+            unit = str(scale.unit[axis] or "")
             sizes.append(_to_um(float(scale.pixel_size[axis]), unit, axis, path))
             units.append(unit)
         else:
@@ -365,12 +355,12 @@ def read_ome_zarr_time_spacing(
         tuple: (time spacing in seconds or None, unit string)
     """
     _, multiscale = _get_ome_zarr_image(path, key)
-    scale = multiscale[next(iter(multiscale))]
+    scale = multiscale.first_value
 
     if "t" not in scale.ome_zarr_axes:
         return None, "s"
 
-    unit = str(scale.ome_zarr_axes["t"].unit or "")
+    unit = str(scale.unit["t"] or "")
     if not unit:
         return None, "s"
 
@@ -524,9 +514,6 @@ def create_ome_zarr(
         raise ValueError(
             f"Label image '{label_name}' must have an integer dtype, got {stack.dtype}."
         )
-    _import_clearscale()
-    from clearscale import ChildRef, GroupKind, Multiscale, OmeZarrGroup, Scale
-    from clearscale.ome_zarr import ImageLabel, MultiscaleProperties
 
     if axis_order is None:
         raise ValueError("Axis order is required to write OME-Zarr metadata.")
@@ -622,7 +609,7 @@ def create_ome_zarr(
         labels_container.attrs.update(
             OmeZarrGroup(
                 kind=GroupKind.LABELS,
-                children=tuple(ChildRef.from_string(name, "label") for name in names),
+                children=tuple(ChildRef("label_multiscale", name) for name in names),
             ).to_attrs(version=version)
         )
     else:

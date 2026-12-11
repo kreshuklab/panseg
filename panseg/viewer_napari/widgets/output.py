@@ -9,7 +9,11 @@ from psygnal import Signal
 from qtpy.QtWidgets import QMessageBox
 
 from panseg import logger
-from panseg.core.image import PanSegImage, zarr_export_target
+from panseg.core.image import (
+    PanSegImage,
+    resolve_export_name_pattern,
+    zarr_export_target,
+)
 from panseg.io.ome_zarr import ome_zarr_slot_occupied
 from panseg.tasks.io_tasks import export_image_task, merge_channels_task
 from panseg.tasks.workflow_handler import Task_message, workflow_handler
@@ -246,7 +250,8 @@ class Output_Tab:
 
         overwrite = False
         if export_format == "ome.zarr":
-            target, label_name = zarr_export_target(ps_image, directory, name_pattern)
+            stem = resolve_export_name_pattern(ps_image, name_pattern)
+            target, label_name = zarr_export_target(ps_image, directory, stem)
             if ome_zarr_slot_occupied(target, key, label_name):
                 if not self._confirm_overwrite(target):
                     log(

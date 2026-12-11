@@ -1472,16 +1472,16 @@ def resolve_export_name_pattern(image: PanSegImage, name_pattern: str) -> str:
 
 
 def zarr_export_target(
-    image: PanSegImage, export_directory: Path, name_pattern: str
+    image: PanSegImage, export_directory: Path, stem: str
 ) -> tuple[Path, str | None]:
     """OME-Zarr write target of an export: (store path, label name).
 
-    Segmentations export as label images named after their semantic type,
-    raw and prediction images as image groups. Shared by the export writers
-    and the GUI, which checks the target slot before writing to ask about
-    overwriting.
+    ``stem`` is the resolved file-name stem (without extension), e.g. from
+    `resolve_export_name_pattern`. Segmentations export as label images named
+    after their semantic type, raw and prediction images as image groups.
+    Shared by the export writers and the GUI, which checks the target slot
+    before writing to ask about overwriting.
     """
-    stem = resolve_export_name_pattern(image, name_pattern)
     label_name = (
         image.semantic_type.value if image.image_type == ImageType.LABEL else None
     )

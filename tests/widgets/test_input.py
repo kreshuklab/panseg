@@ -16,7 +16,6 @@ from panseg.viewer_napari.widgets.input import (
     InputType,
     PathMode,
 )
-from tests.conftest import requires_clearscale
 
 OME_EXAMPLES = (
     Path(__file__).resolve().parent.parent / "resources" / "ome_tiff_examples"
@@ -260,7 +259,6 @@ def test_look_up_dataset_keys_h5(input_tab, h5_file, mocker):
     assert mock_gen_name.call_count == 2
 
 
-@requires_clearscale
 def test_look_up_dataset_keys_ome_zarr_root_image(
     input_tab, zarr_file_3d, ome_zarr_root_image
 ):
@@ -276,7 +274,6 @@ def test_look_up_dataset_keys_ome_zarr_root_image(
     assert not input_tab.widget_open_file.key_combo.visible
 
 
-@requires_clearscale
 def test_open_file_ome_zarr_root_image_passes_key_none(
     input_tab, zarr_file_3d, ome_zarr_root_image, mocker
 ):

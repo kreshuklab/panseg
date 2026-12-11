@@ -30,7 +30,6 @@ from tests.conftest import (
     TIMESERIES_PROPS_KNOWN_T_SPACING,
     TIMESERIES_PROPS_UNKNOWN_T_SPACING,
     layer_unit_names,
-    requires_clearscale,
     write_still_tiff,
 )
 
@@ -1872,7 +1871,7 @@ def test_timeseries_segmentation_fixture(timeseries_segmentation):
 )
 @pytest.mark.parametrize(
     "export_format",
-    ["tiff", "h5", pytest.param("ome.zarr", marks=requires_clearscale)],
+    ["tiff", "h5", "ome.zarr"],
 )
 def test_save_image_timeseries_roundtrip(
     tmp_path, timeseries_segmentation, layout, t_spacing, export_format

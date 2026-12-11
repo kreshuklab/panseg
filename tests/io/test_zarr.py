@@ -16,7 +16,6 @@ from panseg.io.zarr import (
     read_zarr_voxel_size,
     rename_zarr_key,
 )
-from tests.conftest import requires_clearscale
 
 SHAPES = (2, 3, 4)
 
@@ -27,7 +26,6 @@ def _fill(group, key, value, dtype="float32"):
     return array
 
 
-@requires_clearscale
 def test_create_zarr_roundtrip_small(tmp_path):
     out = tmp_path / "out.zarr"
     data = np.random.random(SHAPES).astype("float32")
@@ -40,7 +38,6 @@ def test_create_zarr_roundtrip_small(tmp_path):
     assert list_zarr_keys(out) == ["raw"]
 
 
-@requires_clearscale
 def test_create_zarr_mode_a_appends(tmp_path):
     out = tmp_path / "out.zarr"
     data = np.random.random(SHAPES).astype("float32")
@@ -51,7 +48,6 @@ def test_create_zarr_mode_a_appends(tmp_path):
     assert np.array_equal(load_zarr(out, key="prediction"), data)
 
 
-@requires_clearscale
 def test_create_zarr_mode_w_wipes(tmp_path):
     out = tmp_path / "out.zarr"
     data = np.random.random(SHAPES).astype("float32")
@@ -83,7 +79,6 @@ def test_load_zarr_not_a_zarr_file(tmp_path):
         load_zarr(path, key="raw")
 
 
-@requires_clearscale
 def test_load_zarr_missing_key(tmp_path):
     out = tmp_path / "out.zarr"
     create_zarr(
@@ -106,7 +101,6 @@ def test_load_zarr_key_is_group(tmp_path):
         load_zarr(tmp_path / "out.zarr", key="grp")
 
 
-@requires_clearscale
 def test_load_zarr_slicing(tmp_path):
     out = tmp_path / "out.zarr"
     data = np.arange(np.prod(SHAPES), dtype="float32").reshape(SHAPES)
@@ -153,7 +147,6 @@ def test_read_zarr_axis_order_present(tmp_path):
     assert read_zarr_axis_order(tmp_path / "out.zarr") == "TZYX"
 
 
-@requires_clearscale
 def test_create_zarr_writes_axis_order_on_every_export(tmp_path):
     out = tmp_path / "out.zarr"
     create_zarr(
@@ -166,7 +159,6 @@ def test_create_zarr_writes_axis_order_on_every_export(tmp_path):
     assert read_zarr_axis_order(out, key="raw") == "ZYX"
 
 
-@requires_clearscale
 def test_create_zarr_writes_time_spacing_when_known(tmp_path):
     out = tmp_path / "out.zarr"
     create_zarr(
@@ -186,7 +178,6 @@ def test_create_zarr_writes_time_spacing_when_known(tmp_path):
     assert read_zarr_time_spacing(out, key="raw") == (10.0, "s")
 
 
-@requires_clearscale
 def test_create_zarr_unknown_t_spacing_writes_no_time_attrs(tmp_path):
     out = tmp_path / "out.zarr"
     create_zarr(
@@ -203,7 +194,6 @@ def test_create_zarr_unknown_t_spacing_writes_no_time_attrs(tmp_path):
     assert read_zarr_time_spacing(out, key="raw") == (None, "s")
 
 
-@requires_clearscale
 def test_create_zarr_time_attrs_gated_on_time_axis(tmp_path):
     # a spacing without a T axis in the axis order writes no time metadata
     out = tmp_path / "out.zarr"

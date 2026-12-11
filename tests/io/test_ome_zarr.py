@@ -1,7 +1,4 @@
-"""OME-Zarr (OME-NGFF) IO tests.
-
-The module skips when clearscale is not installed.
-"""
+"""OME-Zarr (OME-NGFF) IO tests."""
 
 import numpy as np
 import pytest
@@ -20,10 +17,6 @@ from panseg.io.ome_zarr import (
     read_ome_zarr_voxel_size,
 )
 from panseg.io.voxelsize import VoxelSize
-from tests.conftest import requires_clearscale
-
-pytestmark = requires_clearscale
-
 SHAPES = (2, 3, 4)
 
 
@@ -512,7 +505,7 @@ def _write_image_with_labels(path, key="raw", version="0.5"):
     labels.attrs.update(
         OmeZarrGroup(
             kind=GroupKind.LABELS,
-            children=(ChildRef.from_string("segmentation", "label"),),
+            children=(ChildRef("label_multiscale", "segmentation"),),
         ).to_attrs(version=version)
     )
     label = labels.create_group("segmentation")
