@@ -13,8 +13,9 @@ from panseg.tasks.workflow_handler import RunTimeInputSchema, Task_message
     list_inputs={
         "input_path": RunTimeInputSchema(
             description=(
-                "Path to a file, a directory of files (one job per file), a "
-                "directory of subdirectories (one job per subdirectory, the "
+                "Path to a file (a .zarr store counts as a file), a directory "
+                "of files (one job per file), a directory of subdirectories "
+                "(one job per subdirectory, the "
                 "files stacked as one time series), or a list of paths "
                 "(stacked as one time series)."
             ),
