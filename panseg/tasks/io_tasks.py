@@ -95,6 +95,7 @@ def export_image_task(
     data_type: str = "uint16",
     export_mesh: Optional[str] = None,
     close_mesh: bool = False,
+    overwrite: bool = False,
 ) -> None:
     """
     Task wrapper for saving an PanSegImage object to disk.
@@ -104,10 +105,12 @@ def export_image_task(
         export_directory (Path): output directory path where the image will be saved
         name_pattern (str): output file name pattern, can contain the {image_name} or {file_name} tokens
             to be replaced in the final file name.
-        key (str | None): key for the image (used only for h5 and zarr formats).
+        key (str | None): key for the image (used only for h5 and ome.zarr formats).
         scale_to_origin (bool): scale the voxel size to the original one
-        export_format (str): file format (tiff, h5, zarr)
+        export_format (str): file format (tiff, h5, ome.zarr)
         data_type (str): data type to save the image.
+        overwrite (bool): replace an OME-Zarr image or label already present
+            at the target key (ome.zarr only).
     """
     save_image(
         image=image,
@@ -119,6 +122,7 @@ def export_image_task(
         data_type=data_type,
         export_mesh=export_mesh,
         close_mesh=close_mesh,
+        overwrite=overwrite,
     )
     return None
 
