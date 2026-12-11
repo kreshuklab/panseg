@@ -168,7 +168,7 @@ class Output_Tab:
         key={
             "label": "Key",
             "tooltip": "Name of the image group the export is written to, "
-            "or the key for h5. In ome.zarr, images are written to <key> and "
+            "or the key for h5.\nIn ome.zarr, images are written to <key> and\n"
             "segmentations to <key>/labels/segmentation.",
         },
         export_mesh={

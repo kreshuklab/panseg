@@ -235,7 +235,7 @@ class Input_Tab:
             "label": "Key (h5/zarr only)",
             "widget_type": "ComboBox",
             "options": {
-                "tooltip": "Key to be loaded from h5",
+                "tooltip": "Key to be loaded",
             },
             "annotation": str,
             "name": "_dataset_key",
