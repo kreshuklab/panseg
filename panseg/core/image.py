@@ -1540,7 +1540,7 @@ def save_image(
             t_spacing=image.properties.t_spacing,
         )
 
-    elif export_format == "zarr":
+    elif export_format == "ome.zarr":
         file_path_name, label_name = zarr_export_target(image, directory, name_pattern)
         create_zarr(
             path=file_path_name,

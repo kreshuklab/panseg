@@ -157,7 +157,7 @@ class Output_Tab:
             "label": "Export format",
             "widget_type": "RadioButtons",
             "orientation": "horizontal",
-            "choices": ["tiff", "h5", "zarr"],
+            "choices": ["tiff", "h5", "ome.zarr"],
             "tooltip": "Export format, if tiff is selected, each layer will be exported as a separate file. "
             "If h5 is selected, all layers will be exported in a single file.",
         },
@@ -245,7 +245,7 @@ class Output_Tab:
             export_mesh = None
 
         overwrite = False
-        if export_format == "zarr":
+        if export_format == "ome.zarr":
             target, label_name = zarr_export_target(ps_image, directory, name_pattern)
             if ome_zarr_slot_occupied(target, key, label_name):
                 if not self._confirm_overwrite(target):

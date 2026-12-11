@@ -60,7 +60,7 @@ def _natural_sorted_paths(value) -> tuple[Path, ...]:
 
 class PathMode(Enum):
     FILE = "tiff, h5, png, jpg"
-    DIR = "zarr"
+    DIR = "ome.zarr"
 
     @classmethod
     def to_choices(cls):

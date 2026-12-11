@@ -179,7 +179,7 @@ def test_export_zarr_occupied_slot_confirms_overwrite(
     output_tab.widget_export_image.n_channels.value = 1
 
     output_tab.widget_export_image(
-        image=napari_raw, directory=tmp_path, export_format="zarr"
+        image=napari_raw, directory=tmp_path, export_format="ome.zarr"
     )
 
     mocked_question.assert_called_once()
@@ -204,7 +204,7 @@ def test_export_zarr_free_slot_exports_without_dialog(
     output_tab.widget_export_image.n_channels.value = 1
 
     output_tab.widget_export_image(
-        image=napari_raw, directory=tmp_path, export_format="zarr"
+        image=napari_raw, directory=tmp_path, export_format="ome.zarr"
     )
 
     mocked_question.assert_not_called()
