@@ -24,9 +24,9 @@ from typing import Any
 
 import numpy as np
 import zarr
-
 from clearscale import ChildRef, GroupKind, Multiscale, OmeZarrGroup, Scale
 from clearscale.ome_zarr import ImageLabel, MultiscaleProperties
+
 from panseg.io.voxelsize import VoxelSize
 
 logger = logging.getLogger(__name__)

@@ -17,6 +17,7 @@ from panseg.io.ome_zarr import (
     read_ome_zarr_voxel_size,
 )
 from panseg.io.voxelsize import VoxelSize
+
 SHAPES = (2, 3, 4)
 
 
