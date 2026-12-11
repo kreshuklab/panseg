@@ -10,12 +10,12 @@ Once you have exported an image, you can create a workflow file to repeat the pr
 
 ## OME-Zarr
 
-In a zarr store, the `Key` field names the top-level image group.
-Segmentation layers are written as a label image inside that group, at
-`<key>/labels/segmentation`, the key names the image the segmentation
-belongs to. Image and segmentation export in either order into the
-same store layout. If the target slot already holds an image or label,
-the export asks before overwriting it.
+In an OME-Zarr store, the `Key` field names the image group the export is
+written to (e.g. `raw`). Segmentation layers are written as a label image
+inside that group, at `<key>/labels/segmentation`; the key names the image
+the segmentation belongs to. Image and segmentation can be exported in
+either order into the same store layout. If the target slot already holds
+an image or label, the export asks before overwriting it.
 
 ## Time Series
 

@@ -1,7 +1,6 @@
-"""OME-Zarr (OME-NGFF) IO tests (#622).
+"""OME-Zarr (OME-NGFF) IO tests.
 
-The module skips when clearscale is not installed: it is not yet a declared
-PanSeg dependency (pending its first PyPI release, #622).
+The module skips when clearscale is not installed.
 """
 
 import numpy as np
@@ -234,7 +233,7 @@ def test_overwrite_requires_flag_and_replaces_data(tmp_path, label_name):
     path = tmp_path / "out.ome.zarr"
     dtype = "uint16" if label_name else "float32"
     first, second = np.zeros(SHAPES, dtype=dtype), np.ones(SHAPES, dtype=dtype)
-    write = lambda data, **kw: create_ome_zarr(  # noqa: E731
+    write = lambda data, **kw: create_ome_zarr(
         path, data, "raw", VoxelSize(), axis_order="ZYX", label_name=label_name, **kw
     )
     read_key = f"raw/labels/{label_name}" if label_name else "raw"
@@ -436,7 +435,7 @@ def test_read_ome_zarr_v04(tmp_path):
 
 def test_reads_base_level_of_foreign_pyramid(tmp_path):
     # a hand-written ilastik/napari-style v0.4 pyramid with per-level scales
-    # and translations: PanSeg reads level 0 only (GLOSSARY: Base level)
+    # and translations: PanSeg reads level 0 only
     path = tmp_path / "pyramid.ome.zarr"
     group = zarr.open_group(store=str(path), mode="w", zarr_format=2)
     level_0 = np.arange(24, dtype="float32").reshape(2, 3, 4)
@@ -513,7 +512,7 @@ def _write_image_with_labels(path, key="raw", version="0.5"):
     labels.attrs.update(
         OmeZarrGroup(
             kind=GroupKind.LABELS,
-            children=(ChildRef("label_multiscale", "segmentation"),),
+            children=(ChildRef.from_string("segmentation", "label"),),
         ).to_attrs(version=version)
     )
     label = labels.create_group("segmentation")

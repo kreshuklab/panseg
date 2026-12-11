@@ -221,7 +221,7 @@ def test_create_zarr_time_attrs_gated_on_time_axis(tmp_path):
 
 
 def test_read_zarr_time_spacing_absent_for_older_files(tmp_path):
-    # pre-NGFF PanSeg zarr stores carry the time spacing as dataset attrs;
+    # PanSeg-native zarr stores carry the time spacing as dataset attrs;
     # without them the time spacing is unknown
     path = tmp_path / "out.zarr"
     group = zarr.open_group(store=str(path), mode="w")

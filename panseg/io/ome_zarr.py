@@ -1,28 +1,22 @@
 """
 Reading and writing OME-Zarr (OME-NGFF) stores.
 
-OME-Zarr is PanSeg's zarr carrier going forward (issue #622): zarr export
-writes an OME-NGFF v0.5 store built with `clearscale`
+Zarr export writes an OME-NGFF v0.5 store built with `clearscale`
 (https://github.com/ilastik/clearscale), and the readers in ``panseg.io.zarr``
 dispatch to this module whenever a store carries NGFF metadata. PanSeg-native
-stores (pre-NGFF flat datasets with PanSeg attributes) stay readable as a
-fallback.
+stores are read by the native zarr readers.
 
 Notes:
 1. `clearscale` is metadata-only: it builds and parses the OME-NGFF group
    attributes; the pixel data is written and read with plain zarr.
-2. PanSeg reads the base level (level 0) of a multiscale pyramid only
-   (see GLOSSARY: Base level).
+2. PanSeg reads the base level (level 0) of a multiscale pyramid only.
 3. A store may hold several image groups (e.g. ``raw`` and ``prediction``
    side by side). The key of an image is the path of its image group inside
-   the store (see GLOSSARY: Key); foreign stores whose root is the image
-   group are read without a key (GLOSSARY: Root image). A segmentation is
-   written as a label image below its parent image group (``<key>/labels/
-   <name>``, GLOSSARY: Label image) and addressed by that path.
-4. `clearscale` is an undeclared dependency while it awaits its first PyPI
-   release (#622): it is imported lazily, and only when NGFF data is actually
-   loaded or written. Store detection and image-group discovery work without
-   it.
+   the store; foreign stores whose root is the image group are read without
+   a key. A segmentation is written as a label image below its parent image
+   group (``<key>/labels/<name>``) and addressed by that path.
+4. `clearscale` is imported lazily, only when NGFF data is loaded or written.
+   Store detection and image-group discovery work without it.
 """
 
 import logging
@@ -127,16 +121,14 @@ def _import_clearscale():
     except ImportError as err:
         raise ImportError(
             "OME-Zarr support requires the 'clearscale' package "
-            "(https://github.com/ilastik/clearscale). It is not yet a declared "
-            "dependency of PanSeg (pending its first PyPI release, #622): "
-            "install it with "
-            "'pip install git+https://github.com/ilastik/clearscale.git'."
+            "(https://github.com/ilastik/clearscale). Install it into the "
+            "active environment, e.g. with 'pip install clearscale'."
         ) from err
     return clearscale
 
 
 def _validate_ome_zarr_file(path: Path) -> None:
-    """Check if a file is a Zarr store."""
+    """Check that the path exists and is named as a zarr store."""
     assert path.exists(), f"File not found: {path}"
     assert str(path).find(".zarr") != -1, f"File is not a Zarr file: {path}"
 
@@ -185,7 +177,7 @@ def is_ome_zarr(path: Path) -> bool:
 
     True when the store root, or any group inside it, carries NGFF metadata
     (root image group or collection of image groups). False for PanSeg-native
-    stores, which fall back to the pre-NGFF readers.
+    stores, which use the native zarr readers.
     """
     if not path.exists():
         return False
@@ -247,7 +239,7 @@ def _get_ome_zarr_image(path: Path, key: str | None) -> tuple[zarr.Array, Any]:
     image_group = root[group_path] if group_path else root
 
     multiscale = OmeZarrGroup.from_group(image_group).multiscales[0]
-    # The base level is the first dataset of the multiscale (GLOSSARY: Base level).
+    # The base level is the first dataset of the multiscale.
     base_level = next(iter(multiscale))
     base_array = image_group[base_level]
     if not isinstance(base_array, zarr.Array):
@@ -298,7 +290,7 @@ def read_ome_zarr_axis_order(path: Path, key: str | None = None) -> str | None:
 
     Returns:
         str | None: The axis order string, or None when the store carries no
-        usable NGFF axes (unknown axis names fall back to the shape heuristic).
+        usable NGFF axes (missing or unknown axis names).
     """
     _, multiscale = _get_ome_zarr_image(path, key)
     axes = list(multiscale[next(iter(multiscale))].ome_zarr_axes)
@@ -322,8 +314,8 @@ def _to_um(value: float, unit: str, axis: str, path: Path) -> float:
 def read_ome_zarr_voxel_size(path: Path, key: str | None) -> VoxelSize:
     """Read the voxel size of an image in an OME-Zarr store.
 
-    The space-axis scales and units are converted to micrometers. Returns the
-    default voxel size (1, 1, 1) um when the store carries no units.
+    The space-axis scales and units are converted to micrometers. Returns an
+    undefined VoxelSize (unit "um") when the store carries no space-axis units.
 
     Args:
         path (Path): The path to the Zarr store.
@@ -441,9 +433,9 @@ def _counterpart_shapes(
 def ome_zarr_slot_occupied(path: Path, key: str, label_name: str | None = None) -> bool:
     """Whether a zarr export to (key, label_name) would replace existing data.
 
-    The GUI checks this before exporting and warns the user. A slot is not
-    occupied when its group only holds labels (or nothing): writing an image
-    to a group that has labels is additive.
+    The GUI checks this before exporting and asks before overwriting. A slot
+    is not occupied when its group only holds labels (or nothing): writing an
+    image to a group that has labels is additive.
 
     Args:
         path (Path): The path to the Zarr store (absent stores are free).
@@ -630,7 +622,7 @@ def create_ome_zarr(
         labels_container.attrs.update(
             OmeZarrGroup(
                 kind=GroupKind.LABELS,
-                children=tuple(ChildRef("label_multiscale", name) for name in names),
+                children=tuple(ChildRef.from_string(name, "label") for name in names),
             ).to_attrs(version=version)
         )
     else:

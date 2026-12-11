@@ -214,9 +214,8 @@ def test_open_file_multi_selection_defaults_layer_name_to_first_stem(
 
 
 def test_look_up_dataset_keys_empty(input_tab, zarr_file_3d, zarr_file_empty):
-    """An empty store hides the key combo as before, but must still reset
-    the key and regenerate the layer name: no stale values from a
-    previously loaded file."""
+    """An empty store hides the key combo and resets the key and layer name,
+    so no stale values remain from a previously loaded file."""
     input_tab.look_up_dataset_keys(zarr_file_3d)
     assert input_tab.dataset_key.value is not None
 

@@ -1871,7 +1871,8 @@ def test_timeseries_segmentation_fixture(timeseries_segmentation):
     ],
 )
 @pytest.mark.parametrize(
-    "export_format", ["tiff", "h5", pytest.param("zarr", marks=requires_clearscale)]
+    "export_format",
+    ["tiff", "h5", pytest.param("ome.zarr", marks=requires_clearscale)],
 )
 def test_save_image_timeseries_roundtrip(
     tmp_path, timeseries_segmentation, layout, t_spacing, export_format

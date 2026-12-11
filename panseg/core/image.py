@@ -1476,10 +1476,10 @@ def zarr_export_target(
 ) -> tuple[Path, str | None]:
     """OME-Zarr write target of an export: (store path, label name).
 
-    Segmentations export as label images named after their semantic type
-    (see GLOSSARY: Label image), raw and prediction images as image groups.
-    Shared by the export writers and the GUI, which checks the target slot
-    before writing to ask about overwriting.
+    Segmentations export as label images named after their semantic type,
+    raw and prediction images as image groups. Shared by the export writers
+    and the GUI, which checks the target slot before writing to ask about
+    overwriting.
     """
     stem = resolve_export_name_pattern(image, name_pattern)
     label_name = (
@@ -1508,16 +1508,15 @@ def save_image(
         export_directory (Path): output directory path where the image will be saved
         name_pattern (str): output file name pattern, can contain the {image_name} or {file_name} tokens
             to be replaced in the final file name.
-        key (str | None): key for the image (used only for h5 and zarr formats).
-            For zarr, the name of the OME-Zarr image group ("raw"); a
+        key (str | None): key for the image (used only for h5 and ome.zarr formats).
+            For ome.zarr, the name of the image group (e.g. "raw"); a
             segmentation is written to its labels container as
-            `<key>/labels/segmentation` (see GLOSSARY: Label image). Required
-            for h5 and zarr.
+            `<key>/labels/segmentation`. Required for h5 and ome.zarr.
         scale_to_origin (bool): scale the voxel size to the original one
-        export_format (str): file format (tiff, h5, zarr)
+        export_format (str): file format (tiff, h5, ome.zarr)
         data_type (str): data type to save the image.
         overwrite (bool): replace an OME-Zarr image or label already present
-            at the target key (zarr only); without it, writing into an
+            at the target key (ome.zarr only); without it, writing into an
             occupied slot is a ValueError.
     """
 
@@ -1571,7 +1570,7 @@ def save_image(
 
     else:
         raise ValueError(
-            f"Export format {export_format} not recognized, should be tiff, h5 or zarr"
+            f"Export format {export_format} not recognized, should be tiff, h5 or ome.zarr"
         )
 
     if export_mesh is not None and export_mesh.lower() != "no":

@@ -298,7 +298,7 @@ def test_guess_stack_layout_h5_old_file_shape_heuristic(tmp_path):
 
 
 def test_guess_stack_layout_zarr_axis_order(tmp_path):
-    # pre-NGFF PanSeg stores carry the layout as a dataset attribute
+    # PanSeg-native stores carry the layout as a dataset attribute
     path = tmp_path / "out.zarr"
     group = zarr.open_group(store=str(path), mode="w")
     array = group.create_array(name="raw", shape=(4, 5, 16, 16), dtype="float32")
@@ -309,8 +309,7 @@ def test_guess_stack_layout_zarr_axis_order(tmp_path):
 
 
 def test_guess_stack_layout_zarr_old_file_shape_heuristic(tmp_path):
-    # old PanSeg stores without an axis_order attribute fall back to the
-    # shape heuristic
+    # stores without an axis_order attribute use the shape heuristic
     path = tmp_path / "timeseries.zarr"
     group = zarr.open_group(store=str(path), mode="w")
     array = group.create_array(name="raw", shape=(4, 5, 16, 16), dtype="float32")

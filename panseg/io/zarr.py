@@ -99,7 +99,7 @@ def load_zarr(
     """Load a dataset from a Zarr file and return it or its meta-information.
 
     OME-Zarr stores resolve their base level through the NGFF
-    metadata. PanSeg-native stores use the pre-NGFF flat-dataset readers.
+    metadata. PanSeg-native stores use the native dataset readers.
 
     Args:
         path (Path): The path to the Zarr file.
@@ -138,15 +138,16 @@ def read_zarr_shape(path: Path, key: str | None = None) -> tuple[int, ...]:
 
 
 def read_zarr_axis_order(path: Path, key: str | None = None) -> str | None:
-    """Read the axis_order attribute of a dataset written by PanSeg, e.g. "TZYX".
+    """Read the axis order of a zarr dataset or OME-Zarr image, e.g. "TZYX".
 
     Args:
         path (Path): The path to the Zarr file.
-        key (str | None, optional): The internal key of the desired dataset. Defaults to None.
+        key (str | None, optional): The internal key of the desired dataset,
+            or the image group for an OME-Zarr store. Defaults to None.
 
     Returns:
-        str | None: The axis order string, or None when the attribute is
-        absent (older files).
+        str | None: The axis order string, or None when no axis order is
+        available (missing attribute or unusable NGFF axes).
     """
     if is_ome_zarr(path):
         return read_ome_zarr_axis_order(path, key)
@@ -158,14 +159,15 @@ def read_zarr_axis_order(path: Path, key: str | None = None) -> str | None:
 
 
 def read_zarr_voxel_size(path: Path, key: str | None) -> VoxelSize:
-    """Read the voxel size of a dataset in a Zarr file.
+    """Read the voxel size of a zarr dataset or OME-Zarr image.
 
     Args:
         path (Path): The path to the Zarr file.
-        key (str | None): The internal key of the desired dataset.
+        key (str | None): The internal key of the desired dataset, or the
+            image group for an OME-Zarr store.
 
     Returns:
-        VoxelSize: The voxel size of the dataset.
+        VoxelSize: The voxel size of the image.
     """
     if is_ome_zarr(path):
         return read_ome_zarr_voxel_size(path, key)
@@ -185,15 +187,17 @@ def read_zarr_voxel_size(path: Path, key: str | None) -> VoxelSize:
 def read_zarr_time_spacing(
     path: Path, key: str | None = None
 ) -> tuple[float | None, str]:
-    """Read the time spacing attrs of a dataset written by PanSeg.
+    """Read the time spacing of a zarr dataset or OME-Zarr image.
 
-    The attrs are written when the exported axis order carries a time axis
-    and the spacing is known. Returns (None, "s") when the attrs are absent
-    (older files, unknown spacing, or no time axis).
+    PanSeg-native stores carry the spacing as dataset attributes when the
+    axis order has a time axis and the spacing is known; OME-Zarr stores
+    carry it in the NGFF metadata. Returns (None, "s") when the spacing is
+    unknown or the image has no time axis.
 
     Args:
         path (Path): The path to the Zarr file.
-        key (str | None, optional): The internal key of the desired dataset. Defaults to None.
+        key (str | None, optional): The internal key of the desired dataset,
+            or the image group for an OME-Zarr store. Defaults to None.
 
     Returns:
         tuple: (time spacing value or None, unit string)
@@ -222,14 +226,14 @@ def create_zarr(
     overwrite: bool = False,
 ) -> None:
     """
-    Create a Zarr array from a NumPy array.
+    Create an OME-Zarr image from a NumPy array.
 
-    Zarr export writes an OME-NGFF image: the store
-    carries an image group with clearscale-built multiscale metadata instead
-    of PanSeg dataset attributes. The image group is written to the path
-    given by ``key`` (required, e.g. "raw"); with ``label_name`` the stack is
-    written as a label image below the parent image group's labels container
-    (``<key>/labels/<label_name>``), which is how segmentations are exported.
+    Zarr export writes an OME-NGFF image: the store carries an image group
+    with clearscale-built multiscale metadata. The image group is written to
+    the path given by ``key`` (required, e.g. "raw"); with ``label_name`` the
+    stack is written as a label image below the parent image group's labels
+    container (``<key>/labels/<label_name>``), which is how segmentations are
+    exported.
 
     Args:
         path (Path): The path to the Zarr file.

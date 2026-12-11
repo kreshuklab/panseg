@@ -62,12 +62,11 @@ try:
 
     HAS_CLEARSCALE = True
 except ImportError:
-    # clearscale is not yet a declared PanSeg dependency (pending its first
-    # PyPI release, #622): OME-Zarr tests skip without it.
+    # OME-Zarr tests skip when clearscale is unavailable.
     HAS_CLEARSCALE = False
 
 requires_clearscale = pytest.mark.skipif(
-    not HAS_CLEARSCALE, reason="clearscale not installed (OME-Zarr support, #622)"
+    not HAS_CLEARSCALE, reason="clearscale not installed"
 )
 
 

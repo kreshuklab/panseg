@@ -25,11 +25,13 @@ from tests.conftest import requires_clearscale, write_still_tiff
     [
         ((2, 64, 64), ImageLayout.CYX, "tiff"),
         ((2, 64, 64), ImageLayout.CYX, "h5"),
-        pytest.param((2, 64, 64), ImageLayout.CYX, "zarr", marks=requires_clearscale),
+        pytest.param(
+            (2, 64, 64), ImageLayout.CYX, "ome.zarr", marks=requires_clearscale
+        ),
         ((2, 64, 32, 32), ImageLayout.CZYX, "h5"),
         ((2, 64, 32, 32), ImageLayout.CZYX, "tiff"),
         pytest.param(
-            (2, 64, 32, 32), ImageLayout.CZYX, "zarr", marks=requires_clearscale
+            (2, 64, 32, 32), ImageLayout.CZYX, "ome.zarr", marks=requires_clearscale
         ),
         # ((64, 64), ImageLayout.YX, "tiff"),
         # ((64, 64), ImageLayout.YX, "h5"),
@@ -98,10 +100,12 @@ def test_image_io_round_trip_multichannel(tmp_path, shape, layout, export_format
     [
         ((32, 64, 64), ImageLayout.ZYX, "tiff"),
         ((32, 64, 64), ImageLayout.ZYX, "h5"),
-        pytest.param((32, 64, 64), ImageLayout.ZYX, "zarr", marks=requires_clearscale),
+        pytest.param(
+            (32, 64, 64), ImageLayout.ZYX, "ome.zarr", marks=requires_clearscale
+        ),
         ((64, 64), ImageLayout.YX, "tiff"),
         ((64, 64), ImageLayout.YX, "h5"),
-        pytest.param((64, 64), ImageLayout.YX, "zarr", marks=requires_clearscale),
+        pytest.param((64, 64), ImageLayout.YX, "ome.zarr", marks=requires_clearscale),
     ],
 )
 def test_image_io_round_trip(tmp_path, shape, layout, export_format):
@@ -163,10 +167,12 @@ def test_image_io_round_trip(tmp_path, shape, layout, export_format):
     [
         ((32, 64, 64), ImageLayout.ZYX, "tiff"),
         ((32, 64, 64), ImageLayout.ZYX, "h5"),
-        pytest.param((32, 64, 64), ImageLayout.ZYX, "zarr", marks=requires_clearscale),
+        pytest.param(
+            (32, 64, 64), ImageLayout.ZYX, "ome.zarr", marks=requires_clearscale
+        ),
         ((64, 64), ImageLayout.YX, "tiff"),
         ((64, 64), ImageLayout.YX, "h5"),
-        pytest.param((64, 64), ImageLayout.YX, "zarr", marks=requires_clearscale),
+        pytest.param((64, 64), ImageLayout.YX, "ome.zarr", marks=requires_clearscale),
     ],
 )
 def test_label_io_round_trip(tmp_path, shape, layout, export_format):
