@@ -422,6 +422,40 @@ def test_headless_nonexistent_list_entry_rejected(tmp_path):
         )
 
 
+def test_headless_zarr_directory_is_one_image(zarr_file_3d):
+    from panseg.headless.headless import parse_import_image_task
+
+    # scalar and the GUI's one-element list are both one job
+    assert parse_import_image_task(zarr_file_3d, allow_dir=True) == [zarr_file_3d]
+    assert parse_import_image_task(zarr_file_3d, allow_dir=False) == [zarr_file_3d]
+    assert parse_import_image_task([str(zarr_file_3d)], allow_dir=False) == [
+        [zarr_file_3d]
+    ]
+
+
+def test_headless_list_still_rejects_a_real_directory(tmp_path):
+    from panseg.headless.headless import parse_import_image_task
+
+    directory = tmp_path / "inputs"
+    directory.mkdir()
+    with pytest.raises(ValueError, match="files only"):
+        parse_import_image_task([directory], allow_dir=True)
+
+
+def test_headless_directory_of_zarr_stores_is_still_a_batch(tmp_path, zarr_file_3d):
+    import shutil
+
+    from panseg.headless.headless import parse_import_image_task
+
+    batch = tmp_path / "batch"
+    batch.mkdir()
+    shutil.copytree(zarr_file_3d, batch / "a.zarr")
+    shutil.copytree(zarr_file_3d, batch / "b.zarr")
+
+    jobs = parse_import_image_task(batch, allow_dir=True)
+    assert sorted(jobs, key=str) == [batch / "a.zarr", batch / "b.zarr"]
+
+
 def test_headless_gui_saved_multifile_workflow_reruns(tmp_path):
     """A workflow saved from a multi-file GUI import re-runs headless.
 
@@ -459,6 +493,44 @@ def test_headless_gui_saved_multifile_workflow_reruns(tmp_path):
     assert len(results) == 1, results
     with tifffile.TiffFile(results[0]) as tiff:
         assert tiff.series[0].shape[0] == 2
+
+
+@pytest.mark.parametrize("input_shape", ["generated-list", "scalar"])
+def test_headless_saved_zarr_workflow_reruns(tmp_path, zarr_file_3d, input_shape):
+    """A workflow saved from a zarr import re-runs headless.
+
+    The GUI records a single zarr store as a one-element list; the store is a
+    directory but one image, so it must not be expanded as a batch directory.
+    """
+    workflow_handler.clean_dag()
+    ps_1 = import_image_task(
+        input_path=(zarr_file_3d,),
+        key="raw",
+        semantic_type="raw",
+        stack_layout="ZYX",
+    )
+    assert isinstance(ps_1, PanSegImage)
+    export_image_task(
+        image=ps_1,
+        export_directory=tmp_path / "output",
+        name_pattern="{file_name}_export",
+        scale_to_origin=True,
+    )
+    workflow_path = tmp_path / "workflow.yaml"
+    workflow_handler.save_to_yaml(workflow_path)
+
+    with open(workflow_path) as file:
+        config = yaml.safe_load(file)
+    assert config["inputs"]["input_path"] == [str(zarr_file_3d)]
+    if input_shape == "scalar":
+        config["inputs"]["input_path"] = config["inputs"]["input_path"][0]
+        with open(workflow_path, "w") as file:
+            yaml.dump(config, file)
+
+    run_headless_workflow(workflow_path)
+
+    results = list((tmp_path / "output").glob("*_export*"))
+    assert [path.name for path in results] == ["3d_export.tiff"]
 
 
 def _timeseries_workflow(tmp_path: Path) -> dict:

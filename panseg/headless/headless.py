@@ -5,7 +5,7 @@ from typing import Any, Literal
 import yaml
 
 from panseg.headless.basic_runner import SerialRunner
-from panseg.io import allowed_data_format
+from panseg.io import ZARR_EXTENSIONS, allowed_data_format
 from panseg.io.io import natural_sort_key
 from panseg.tasks.workflow_handler import RunTimeInputSchema
 
@@ -41,6 +41,11 @@ def validate_config(config: dict):
     return config
 
 
+def _is_image_path(path: Path) -> bool:
+    """A regular file, or a .zarr dataset (a directory that counts as a file)."""
+    return path.is_file() or path.suffix.lower() in ZARR_EXTENSIONS
+
+
 def parse_import_image_task(input_path, allow_dir: bool) -> list[Path | list[Path]]:
     if isinstance(input_path, str):
         input_path = Path(input_path)
@@ -55,7 +60,7 @@ def parse_import_image_task(input_path, allow_dir: bool) -> list[Path | list[Pat
         for path in paths:
             if not path.exists():
                 raise ValueError(f"File {path} does not exist.")
-            if not path.is_file():
+            if not _is_image_path(path):
                 raise ValueError(
                     f"{path} is not a file, a list input must contain files only."
                 )
@@ -64,7 +69,7 @@ def parse_import_image_task(input_path, allow_dir: bool) -> list[Path | list[Pat
     if not input_path.exists():
         raise FileNotFoundError(f"File {input_path} does not exist.")
 
-    if input_path.is_file():
+    if _is_image_path(input_path):
         if input_path.suffix.lower() not in allowed_data_format:
             raise ValueError(f"No valid files found in {input_path}.")
         return [input_path]

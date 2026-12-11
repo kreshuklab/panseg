@@ -30,6 +30,9 @@ The `input_path` of a workflow accepts four shapes:
 | a directory of subdirectories | one job per subdirectory, each is a time series (alphanumeric filename order) |
 | a list of files | one job, the files stacked as one time series |
 
+A `.zarr`/OME-Zarr store is a directory on disk but counts as a file: it is
+one image and one job, never a directory of inputs.
+
 If files and subdirectories are mixed in the same directory, the files
 are imported and the subdirectories are ignored.
 
