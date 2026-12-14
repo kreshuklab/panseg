@@ -21,7 +21,7 @@ workflows:
         - 'callowayproject/bump-my-version@1.8.7'
         - 'conda-incubator/setup-miniconda@v4.1.0'
         - 'pyvista/setup-headless-display-action@v5.2.0'
-        - 'softprops/action-gh-release@v3.0.0'
+        - 'softprops/action-gh-release@v3.0.5'
     '.github/workflows/test.yml':
         - 'actions/cache@v6.1.0'
         - 'actions/checkout@v7.0.1'
@@ -107,8 +107,8 @@ dependencies:
         commit: 'sha1-10e6efb97af3cd1523828f0e22c39f0e4567f3e4'
         owner_id: 50384771
         repo_id: 453513731
-    'softprops/action-gh-release@v3.0.0':
-        ref: 'v3.0.0'
-        commit: 'sha1-b4309332981a82ec1c5618f44dd2e27cc8bfbfda'
+    'softprops/action-gh-release@v3.0.5':
+        ref: 'v3.0.5'
+        commit: 'sha1-88b783939ccdbabad21b9a37510aed7fad5f2e60'
         owner_id: 2242
         repo_id: 204253808
