@@ -1,9 +1,16 @@
+import math
 from functools import partial
 from typing import TYPE_CHECKING, Callable, Self
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+
+# CUDA's `upsample_nearest3d` counts the output elements of one batch item in an
+# unsigned 32-bit integer (all torch releases from 2.7 up to at least 2.13). Around
+# 2**32 elements it fails with "CUDA error: invalid argument", and above that it
+# silently leaves most of the output unwritten. Stay well below.
+MAX_UPSAMPLE_ELEMENTS = 2**31
 
 
 class _BatchRenorm:
@@ -604,7 +611,15 @@ class InterpolateUpsampling(AbstractUpsampling):
 
     @staticmethod
     def _interpolate(x, size, mode):
-        return F.interpolate(x, size=size, mode=mode)
+        batch, channels = x.shape[:2]
+        if channels * math.prod(size) < MAX_UPSAMPLE_ELEMENTS:
+            return F.interpolate(x, size=size, mode=mode)
+        # Channels are interpolated independently, so moving them to the batch
+        # axis gives the same result and keeps each item below the limit.
+        x = F.interpolate(
+            x.reshape(batch * channels, 1, *x.shape[2:]), size=size, mode=mode
+        )
+        return x.reshape(batch, channels, *x.shape[2:])
 
 
 class NoUpsampling(AbstractUpsampling):

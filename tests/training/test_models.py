@@ -1,9 +1,15 @@
 import pytest
 import torch
+import torch.nn.functional as F
 
 from panseg.functionals.model_geometry.layers import ordered_ops
+from panseg.functionals.training import model as model_module
 from panseg.functionals.training.embeddings import embeddings_to_affinities
-from panseg.functionals.training.model import SpocoNet, UNet2D
+from panseg.functionals.training.model import (
+    InterpolateUpsampling,
+    SpocoNet,
+    UNet2D,
+)
 from tests.conftest import IS_CUDA_AVAILABLE
 
 
@@ -152,3 +158,51 @@ def test_batch_renorm_is_transparent_to_model_geometry():
     renorm = UNet2D(1, 1, f_maps=(8, 16), layer_order="ncr")
     conv_only = UNet2D(1, 1, f_maps=(8, 16), layer_order="cr")
     assert ordered_ops(renorm) == ordered_ops(conv_only)
+
+
+class TestLargeUpsampling:
+    """`upsample_nearest3d` on CUDA overflows around 2**32 output elements per item."""
+
+    @pytest.mark.parametrize("shape", [(2, 6, 3, 4, 5), (2, 6, 4, 5)])
+    def test_split_matches_plain_interpolation(self, monkeypatch, shape):
+        x = torch.randn(shape)
+        size = torch.Size(2 * s for s in shape[2:])
+        expected = F.interpolate(x, size=size, mode="nearest")
+        n_elements = expected[0].numel()
+
+        item_sizes = []
+
+        def spy(x, **kwargs):
+            out = interpolate(x, **kwargs)
+            item_sizes.append(out[0].numel())
+            return out
+
+        interpolate = F.interpolate
+        monkeypatch.setattr(model_module.F, "interpolate", spy)
+        for limit in (n_elements + 1, n_elements):
+            monkeypatch.setattr(model_module, "MAX_UPSAMPLE_ELEMENTS", limit)
+            out = InterpolateUpsampling._interpolate(x, size, "nearest")
+            assert torch.equal(out, expected)
+        # only an output that reaches the limit is split
+        assert item_sizes == [n_elements, n_elements // shape[1]]
+
+    @pytest.mark.skipif(not IS_CUDA_AVAILABLE, reason="Cuda is not available")
+    @pytest.mark.parametrize(
+        "shape",
+        [
+            (1, 32, 255, 273, 241),  # 2**32 - 256: plain interpolation raises
+            (1, 32, 256, 256, 256),  # exactly 2**32: plain interpolation raises
+            (1, 64, 204, 204, 204),  # just above: plain interpolation is wrong
+        ],
+    )
+    def test_cuda_output_above_32_bits(self, shape):
+        torch.cuda.empty_cache()
+        if torch.cuda.mem_get_info()[0] < 6 * 2**30:
+            pytest.skip("Needs 6 GiB of free GPU memory")
+        x = torch.ones(shape, dtype=torch.uint8, device="cuda")
+        size = torch.Size(2 * s for s in shape[2:])
+        out = InterpolateUpsampling._interpolate(x, size, "nearest")
+        assert out.shape == (*shape[:2], *size)
+        assert all(bool((channel == 1).all()) for channel in out[0])
+        del x, out
+        torch.cuda.empty_cache()
