@@ -226,8 +226,9 @@ class TestLargeUpsampling:
     )
     def test_large_cuda_output_is_complete(self, shape):
         torch.cuda.empty_cache()
-        if torch.cuda.mem_get_info()[0] < 6 * 2**30:
-            pytest.skip("Needs 6 GiB of free GPU memory")
+        free = torch.cuda.mem_get_info()[0]
+        if free < 5 * 2**30:  # the peak is 4.63 GiB
+            pytest.skip(f"Needs 5 GiB of free GPU memory, has {free / 2**30:.1f} GiB")
         # Each channel holds its own index: unwritten output keeps what the memory
         # held before, such as the previous case's output, so all ones could pass.
         values = torch.arange(shape[1], dtype=torch.uint8, device="cuda")
