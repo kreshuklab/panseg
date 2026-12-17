@@ -224,14 +224,17 @@ class TestLargeUpsampling:
             (1, 64, 204, 204, 204),  # just above: plain interpolation is wrong
         ],
     )
-    def test_cuda_output_above_32_bits(self, shape):
+    def test_large_cuda_output_is_complete(self, shape):
         torch.cuda.empty_cache()
         if torch.cuda.mem_get_info()[0] < 6 * 2**30:
             pytest.skip("Needs 6 GiB of free GPU memory")
-        x = torch.ones(shape, dtype=torch.uint8, device="cuda")
+        # Each channel holds its own index: unwritten output keeps what the memory
+        # held before, such as the previous case's output, so all ones could pass.
+        values = torch.arange(shape[1], dtype=torch.uint8, device="cuda")
+        x = values.view(-1, 1, 1, 1).expand(shape).contiguous()
         size = torch.Size(2 * s for s in shape[2:])
         out = InterpolateUpsampling._interpolate(x, size, "nearest")
         assert out.shape == (*shape[:2], *size)
-        assert all(bool((channel == 1).all()) for channel in out[0])
+        assert all(bool((out[0, c] == value).all()) for c, value in enumerate(values))
         del x, out
         torch.cuda.empty_cache()
