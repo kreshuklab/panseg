@@ -169,7 +169,7 @@ def _tensor_stub(shape, is_cuda=True):
 
 
 class TestLargeUpsampling:
-    """CUDA's `upsample_nearest3d` overflows around 2**32 output elements per item."""
+    """Large nearest 3D upsampling on CUDA runs the channels as batch items."""
 
     @pytest.mark.parametrize("mode", ["nearest", "nearest-exact"])
     def test_split_interpolates_each_channel_alone(self, mocker, mode):
@@ -200,13 +200,20 @@ class TestLargeUpsampling:
         size = tuple(2 * s for s in shape[2:])
         assert model_module._should_split_channels(x, size, mode) is split
 
-    def test_split_from_the_element_limit(self, monkeypatch):
+    def test_split_from_either_threshold(self, monkeypatch):
         x = _tensor_stub((2, 6, 3, 4, 5))
         size = (6, 8, 10)
-        elements = x.shape[1] * math.prod(size)
-        for limit, split in ((elements + 1, False), (elements, True)):
-            monkeypatch.setattr(model_module, "MAX_UPSAMPLE_ELEMENTS", limit)
-            assert model_module._should_split_channels(x, size, "nearest") is split
+        voxels = math.prod(size)
+        elements = x.shape[1] * voxels
+
+        def splits(min_voxels, max_elements):
+            monkeypatch.setattr(model_module, "SPLIT_UPSAMPLE_VOXELS", min_voxels)
+            monkeypatch.setattr(model_module, "MAX_UPSAMPLE_ELEMENTS", max_elements)
+            return model_module._should_split_channels(x, size, "nearest")
+
+        assert not splits(voxels + 1, elements + 1)
+        assert splits(voxels, elements + 1)  # for speed
+        assert splits(voxels + 1, elements)  # against the overflow
 
     @requires_cuda
     @pytest.mark.parametrize(

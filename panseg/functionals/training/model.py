@@ -13,6 +13,13 @@ import torch.nn.functional as F
 # argument", and above that it silently leaves most of the output unwritten.
 # Stay well below.
 MAX_UPSAMPLE_ELEMENTS = 2**31
+# The same kernel runs one thread per element of a batch item, which loops over
+# the batch: output elements in the forward pass, input elements in the backward
+# pass. With the channels as batch items each thread does its index arithmetic
+# once for all channels, but there are fewer threads. On an A100 the forward pass
+# gains from about 2**15 output voxels per channel, a training step with batch 1
+# from about 2**17; larger training batches break even later.
+SPLIT_UPSAMPLE_VOXELS = 2**17
 
 
 class _BatchRenorm:
@@ -621,12 +628,16 @@ class InterpolateUpsampling(AbstractUpsampling):
 def _should_split_channels(x: torch.Tensor, size: Sequence[int], mode: str) -> bool:
     """Whether to interpolate the channels of `x` as separate batch items.
 
-    Done only for CUDA's `upsample_nearest3d`, to avoid its overflow from
-    `MAX_UPSAMPLE_ELEMENTS` output elements per batch item.
+    Done only for CUDA's `upsample_nearest3d`: for speed from
+    `SPLIT_UPSAMPLE_VOXELS` output voxels per channel, and to avoid its overflow
+    from `MAX_UPSAMPLE_ELEMENTS` output elements per batch item.
     """
     if not (x.is_cuda and x.ndim == 5 and mode in ("nearest", "nearest-exact")):
         return False
-    return x.shape[1] * math.prod(size) >= MAX_UPSAMPLE_ELEMENTS
+    voxels = math.prod(size)
+    return (
+        voxels >= SPLIT_UPSAMPLE_VOXELS or x.shape[1] * voxels >= MAX_UPSAMPLE_ELEMENTS
+    )
 
 
 def _interpolate_channels_as_batch(
