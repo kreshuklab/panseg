@@ -1,3 +1,6 @@
+import math
+from types import SimpleNamespace
+
 import pytest
 import torch
 import torch.nn.functional as F
@@ -10,7 +13,7 @@ from panseg.functionals.training.model import (
     SpocoNet,
     UNet2D,
 )
-from tests.conftest import IS_CUDA_AVAILABLE
+from tests.conftest import IS_CUDA_AVAILABLE, requires_cuda
 
 
 def _forward_with_final_conv_output(model, x) -> tuple[torch.Tensor, torch.Tensor]:
@@ -160,33 +163,52 @@ def test_batch_renorm_is_transparent_to_model_geometry():
     assert ordered_ops(renorm) == ordered_ops(conv_only)
 
 
+def _tensor_stub(shape, is_cuda=True):
+    """What `_should_split_channels` reads of a tensor, so it runs without a GPU."""
+    return SimpleNamespace(is_cuda=is_cuda, ndim=len(shape), shape=torch.Size(shape))
+
+
 class TestLargeUpsampling:
-    """`upsample_nearest3d` on CUDA overflows around 2**32 output elements per item."""
+    """CUDA's `upsample_nearest3d` overflows around 2**32 output elements per item."""
 
-    @pytest.mark.parametrize("shape", [(2, 6, 3, 4, 5), (2, 6, 4, 5)])
-    def test_split_matches_plain_interpolation(self, monkeypatch, shape):
-        x = torch.randn(shape)
-        size = torch.Size(2 * s for s in shape[2:])
-        expected = F.interpolate(x, size=size, mode="nearest")
-        n_elements = expected[0].numel()
+    @pytest.mark.parametrize("mode", ["nearest", "nearest-exact"])
+    def test_split_interpolates_each_channel_alone(self, mocker, mode):
+        mocker.patch.object(model_module, "_should_split_channels", return_value=True)
+        x = torch.randn(2, 6, 3, 4, 5)
+        size = (5, 8, 9)
+        expected = F.interpolate(x, size=size, mode=mode)
+        interpolate = mocker.spy(F, "interpolate")
+        out = InterpolateUpsampling._interpolate(x, size, mode)
+        assert interpolate.call_args.args[0].shape == (12, 1, 3, 4, 5)
+        assert torch.equal(out, expected)
 
-        item_sizes = []
+    @pytest.mark.parametrize(
+        ("shape", "mode", "is_cuda", "split"),
+        [
+            ((2, 6, 3, 4, 5), "nearest", True, True),
+            ((2, 6, 3, 4, 5), "nearest-exact", True, True),
+            ((2, 6, 3, 4, 5), "trilinear", True, False),
+            ((2, 6, 4, 5), "nearest", True, False),
+            ((2, 6, 3, 4, 5), "nearest", False, False),
+        ],
+    )
+    def test_only_cuda_nearest_3d_is_split(
+        self, monkeypatch, shape, mode, is_cuda, split
+    ):
+        monkeypatch.setattr(model_module, "MAX_UPSAMPLE_ELEMENTS", 0)
+        x = _tensor_stub(shape, is_cuda)
+        size = tuple(2 * s for s in shape[2:])
+        assert model_module._should_split_channels(x, size, mode) is split
 
-        def spy(x, **kwargs):
-            out = interpolate(x, **kwargs)
-            item_sizes.append(out[0].numel())
-            return out
-
-        interpolate = F.interpolate
-        monkeypatch.setattr(model_module.F, "interpolate", spy)
-        for limit in (n_elements + 1, n_elements):
+    def test_split_from_the_element_limit(self, monkeypatch):
+        x = _tensor_stub((2, 6, 3, 4, 5))
+        size = (6, 8, 10)
+        elements = x.shape[1] * math.prod(size)
+        for limit, split in ((elements + 1, False), (elements, True)):
             monkeypatch.setattr(model_module, "MAX_UPSAMPLE_ELEMENTS", limit)
-            out = InterpolateUpsampling._interpolate(x, size, "nearest")
-            assert torch.equal(out, expected)
-        # only an output that reaches the limit is split
-        assert item_sizes == [n_elements, n_elements // shape[1]]
+            assert model_module._should_split_channels(x, size, "nearest") is split
 
-    @pytest.mark.skipif(not IS_CUDA_AVAILABLE, reason="Cuda is not available")
+    @requires_cuda
     @pytest.mark.parametrize(
         "shape",
         [
