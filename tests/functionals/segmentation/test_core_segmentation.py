@@ -10,7 +10,9 @@ from panseg.functionals.segmentation.segmentation import (
     _WS_BYTES_PER_VOXEL,
     _available_memory_bytes,
     _blockwise_n_workers,
+    _default_block_shape,
     _effective_cpu_count,
+    _even_block_shape,
     _sysconf_first,
 )
 
@@ -100,6 +102,61 @@ def test_dt_watershed_blockwise_explicit_block_shape_and_halo(caplog):
     assert result.shape == mock_data.shape
     assert result.dtype == np.uint64
     assert result.max() > result.min() >= 0
+
+
+def test_dt_watershed_blockwise_odd_block_grid(caplog):
+    # block_shape yields a 1x3x3 = 9 block grid; the layout must be adjusted to an
+    # even number of blocks before calling elf's two-pass watershed.
+    mock_data = np.random.rand(64, 256, 128).astype("float32")
+
+    with caplog.at_level(logging.WARNING):
+        result = dt_watershed(
+            mock_data, blockwise=True, n_threads=2, block_shape=(64, 86, 43)
+        )
+    assert "falling back" not in caplog.text
+    assert isinstance(result, np.ndarray)
+    assert result.shape == mock_data.shape
+    assert result.dtype == np.uint64
+    assert result.max() > result.min() >= 0
+
+
+def _block_grid(
+    shape: tuple[int, ...], block_shape: tuple[int, ...]
+) -> tuple[int, ...]:
+    return tuple(int(np.ceil(s / b)) for s, b in zip(shape, block_shape))
+
+
+@pytest.mark.parametrize(
+    "shape, block_shape, expected_grid",
+    [
+        ((30, 400, 400), (30, 58, 58), (1, 6, 7)),
+        ((30, 400, 400), (30, 80, 80), (1, 4, 5)),
+        ((30, 400, 400), (30, 134, 134), (1, 2, 3)),
+        # rounding skips the targeted count: 5 -> 4 is not realizable, 5 -> 2 is
+        ((5, 5, 5), (1, 1, 5), (2, 5, 1)),
+    ],
+)
+def test_even_block_shape(shape, block_shape, expected_grid):
+    adjusted = _even_block_shape(shape, block_shape)
+    grid = _block_grid(shape, adjusted)
+    assert int(np.prod(grid)) % 2 == 0
+    assert grid == expected_grid
+
+
+def test_even_block_shape_single_block_unchanged():
+    shape = (30, 400, 400)
+    block_shape = (30, 400, 400)
+    assert _even_block_shape(shape, block_shape) == block_shape
+
+
+@pytest.mark.parametrize("n_threads", [4, 11, 12, 22, 23, 24])
+def test_default_block_shape_yields_even_block_grid(n_threads):
+    shape = (30, 400, 400)
+    raw_block_shape = _default_block_shape(shape, n_threads)
+    adjusted = _even_block_shape(shape, raw_block_shape)
+    grid = _block_grid(shape, adjusted)
+    assert int(np.prod(grid)) > 1
+    assert int(np.prod(grid)) % 2 == 0
 
 
 def test_dt_watershed_blockwise_2d_fallback(caplog):
