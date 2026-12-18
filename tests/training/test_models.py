@@ -174,13 +174,17 @@ class TestLargeUpsampling:
     @pytest.mark.parametrize("mode", ["nearest", "nearest-exact"])
     def test_split_interpolates_each_channel_alone(self, mocker, mode):
         mocker.patch.object(model_module, "_should_split_channels", return_value=True)
-        x = torch.randn(2, 6, 3, 4, 5)
+        x = torch.randn(2, 6, 3, 4, 5, requires_grad=True)
         size = (5, 8, 9)
         expected = F.interpolate(x, size=size, mode=mode)
+        grad_out = torch.randn_like(expected)
+        (expected_grad,) = torch.autograd.grad(expected, x, grad_out)
         interpolate = mocker.spy(F, "interpolate")
         out = InterpolateUpsampling._interpolate(x, size, mode)
         assert interpolate.call_args.args[0].shape == (12, 1, 3, 4, 5)
         assert torch.equal(out, expected)
+        (grad,) = torch.autograd.grad(out, x, grad_out)
+        assert torch.equal(grad, expected_grad)
 
     @pytest.mark.parametrize(
         ("shape", "mode", "is_cuda", "split"),
