@@ -38,7 +38,7 @@ Checkout the [**documentation** 📖](https://kreshuklab.github.io/panseg/latest
 > domain. If you encounter problems starting PanSeg or using BioimageIO models,
 > make sure you are running the latest PanSeg version.
 
-The easiest way to get PanSeg is using the installer. [**Download it here**](https://heibox.uni-heidelberg.de/d/72b4bd3ba5f14409bfee/)
+The easiest way to get PanSeg is using the installer. [**Download it here**](https://heibox.uni-heidelberg.de/d/72b4bd3ba5f14409bfee/) or from the [**github release**](https://github.com/kreshuklab/panseg/releases/latest).
 
 The installer comes with python and conda.
 Please go to the [documentation](https://kreshuklab.github.io/panseg/latest/chapters/getting_started/installation/) for more detailed instructions.

@@ -14,6 +14,8 @@ Download the installer from [heibox](https://heibox.uni-heidelberg.de/d/72b4bd3b
 
 [:material-download: Download](https://heibox.uni-heidelberg.de/d/72b4bd3ba5f14409bfee/){ .md-button .md-button--primary target="_blank"}
 
+Installers are also available on the [:material-download: **github release page**](https://github.com/kreshuklab/panseg/releases/latest).
+
 ## Installation
 
 The installer comes complete with its own python installation. During the installation further dependencies need to be downloaded.
