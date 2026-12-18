@@ -9,9 +9,10 @@ import torch.nn.functional as F
 
 # CUDA's `upsample_nearest3d` counts the output elements of one batch item in an
 # unsigned 32-bit integer (pytorch/pytorch#209806, all torch releases from 2.7 up
-# to at least 2.13). Around 2**32 elements it fails with "CUDA error: invalid
-# argument", and above that it silently leaves most of the output unwritten.
-# Stay well below.
+# to at least 2.13). At or up to 511 elements below a multiple of 2**32 it fails
+# with "CUDA error: invalid argument"; at other counts above 2**32 it silently
+# leaves most of the output unwritten. Interpolating the channels as separate
+# batch items keeps each item below this limit, as long as one channel alone is.
 MAX_UPSAMPLE_ELEMENTS = 2**31
 # Splitting is also faster once one channel has enough output voxels to keep the
 # GPU busy: each thread then does its index arithmetic once for all channels. The
@@ -645,7 +646,8 @@ def _interpolate_channels_as_batch(
     """`F.interpolate` with each channel of `x` as a batch item of its own.
 
     Nearest interpolation copies every output element from one input element
-    of the same channel, so the result is identical.
+    of the same channel, so the values are identical. The output is contiguous,
+    even for a `channels_last_3d` input.
     """
     batch, channels, *spatial = x.shape
     out = F.interpolate(x.reshape(batch * channels, 1, *spatial), size=size, mode=mode)
