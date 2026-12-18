@@ -166,6 +166,43 @@ def _default_block_shape(
     return tuple(int(np.ceil(shape[d] / blocks[d])) for d in range(len(shape)))
 
 
+def _even_block_shape(
+    shape: tuple[int, ...], block_shape: tuple[int, ...]
+) -> tuple[int, ...]:
+    """Adjust a block shape so that the resulting block grid has an even size.
+
+    Elf's blockwise two-pass watershed splits the blocks into two checkerboard passes
+    with equal block counts, which requires an even number of blocks. If the block grid
+    has an odd number of blocks (> 1), the extent of the dimension with the most blocks
+    is enlarged until that dimension contains the next lower realizable even number of
+    blocks.
+
+    Args:
+        shape (tuple[int, ...]): Shape of the volume to split.
+        block_shape (tuple[int, ...]): Block shape to adjust.
+
+    Returns:
+        tuple[int, ...]: Block shape yielding an even number of blocks, or the unchanged
+        block shape if the volume consists of a single block.
+    """
+    counts = [int(np.ceil(s / b)) for s, b in zip(shape, block_shape)]
+    if int(np.prod(counts)) == 1 or int(np.prod(counts)) % 2 == 0:
+        return block_shape
+
+    # An odd block count (> 1) means every dimension has an odd number of blocks.
+    dim = max(range(len(counts)), key=lambda d: counts[d])
+    adjusted = list(block_shape)
+    target = counts[dim] - 1
+    while True:
+        adjusted[dim] = int(np.ceil(shape[dim] / target))
+        actual = int(np.ceil(shape[dim] / adjusted[dim]))
+        if actual % 2 == 0:
+            return tuple(adjusted)
+        # Rounding to whole blocks can skip the targeted count; continue to the next
+        # lower even count until a realizable one is found (at least two).
+        target = actual - 1
+
+
 def _default_halo(block_shape: tuple[int, ...]) -> tuple[int, ...]:
     """Derive a halo for blockwise processing with the given block shape.
 
@@ -307,7 +344,9 @@ def dt_watershed(
             when 'stacked' is True. Defaults to False.
         block_shape (Optional[tuple[int, ...]], optional): Block shape in voxels for the
             blockwise mode. If None, it is derived from the volume shape and 'n_threads'.
-            Dimensions are clamped to the volume shape. Defaults to None.
+            Dimensions are clamped to the volume shape. If the resulting block grid has an
+            odd number of blocks, the block shape is adjusted so that the grid contains an
+            even number of blocks, as required by the two-pass watershed. Defaults to None.
         halo (Optional[tuple[int, ...]], optional): Halo size in voxels added around each block
             in the blockwise mode. If None, it is derived from the block shape. Dimensions are
             clamped to half of the corresponding block dimension. Defaults to None.
@@ -355,6 +394,15 @@ def dt_watershed(
             resolved_block_shape = tuple(
                 min(int(b), int(s)) for b, s in zip(block_shape, shape)
             )
+        even_block_shape = _even_block_shape(shape, resolved_block_shape)
+        if even_block_shape != resolved_block_shape:
+            logger.debug(
+                "dt_watershed: adjusted block shape from %s to %s to obtain an even "
+                "number of blocks",
+                resolved_block_shape,
+                even_block_shape,
+            )
+        resolved_block_shape = even_block_shape
         if halo is None:
             resolved_halo = _default_halo(resolved_block_shape)
         else:
