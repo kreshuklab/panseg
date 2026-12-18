@@ -13,9 +13,12 @@ import torch.nn.functional as F
 # argument", and above that it silently leaves most of the output unwritten.
 # Stay well below.
 MAX_UPSAMPLE_ELEMENTS = 2**31
-# Performance gains depend on patch size and GPU type.
-# Above 2**21, most users should get a speedup of a few seconds/minute run time.
-SPLIT_UPSAMPLE_VOXELS = 2**21
+# Splitting is also faster once one channel has enough output voxels to keep the
+# GPU busy: each thread then does its index arithmetic once for all channels. The
+# threshold counts output voxels per channel, not channels * voxels. The forward
+# pass gains from about 2**15 of them on an A100 and an RTX 4090 alike; forward
+# and backward together, as in training with batch 1, from about 2**17.
+SPLIT_UPSAMPLE_VOXELS = 2**17
 
 
 class _BatchRenorm:
