@@ -13,13 +13,9 @@ import torch.nn.functional as F
 # argument", and above that it silently leaves most of the output unwritten.
 # Stay well below.
 MAX_UPSAMPLE_ELEMENTS = 2**31
-# The same kernel runs one thread per element of a batch item, which loops over
-# the batch: output elements in the forward pass, input elements in the backward
-# pass. With the channels as batch items each thread does its index arithmetic
-# once for all channels, but there are fewer threads. On an A100 the forward pass
-# gains from about 2**15 output voxels per channel, a training step with batch 1
-# from about 2**17; larger training batches break even later.
-SPLIT_UPSAMPLE_VOXELS = 2**17
+# Performance gains depend on patch size and GPU type.
+# Above 2**21, most users should get a speedup of a few seconds/minute run time.
+SPLIT_UPSAMPLE_VOXELS = 2**21
 
 
 class _BatchRenorm:
