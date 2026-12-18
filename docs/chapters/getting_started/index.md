@@ -3,7 +3,7 @@
 <div>
 <figure class="video_container">
   <video controls="true" allowfullscreen="true" poster="/path/to/poster.png">
-    <source src="https://github.com/kreshuklab/panseg/raw/refs/heads/assets/videos/full_workflow_20fps.mp4" type="video/mp4">
+    <source src="https://github.com/kreshuklab/panseg/raw/refs/heads/assets/videos/panseg_2.4.0_workflow.mp4" type="video/mp4">
   </video>
 </figure>
 </div>
