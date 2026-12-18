@@ -29,7 +29,7 @@ Pre-trained models are provided.
 
 Checkout the [**documentation** 📖](https://kreshuklab.github.io/panseg/latest/chapters/getting_started/) for more details.
 
-<https://github.com/user-attachments/assets/9551210b-0ed6-4f06-b1d1-4059aadecd11>
+https://github.com/user-attachments/assets/430fb799-b695-4773-ae47-6e67d64b891f
 
 ## Installation
 
