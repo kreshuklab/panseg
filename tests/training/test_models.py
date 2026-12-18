@@ -1,10 +1,19 @@
+import math
+from types import SimpleNamespace
+
 import pytest
 import torch
+import torch.nn.functional as F
 
 from panseg.functionals.model_geometry.layers import ordered_ops
+from panseg.functionals.training import model as model_module
 from panseg.functionals.training.embeddings import embeddings_to_affinities
-from panseg.functionals.training.model import SpocoNet, UNet2D
-from tests.conftest import IS_CUDA_AVAILABLE
+from panseg.functionals.training.model import (
+    InterpolateUpsampling,
+    SpocoNet,
+    UNet2D,
+)
+from tests.conftest import IS_CUDA_AVAILABLE, requires_cuda
 
 
 def _forward_with_final_conv_output(model, x) -> tuple[torch.Tensor, torch.Tensor]:
@@ -152,3 +161,81 @@ def test_batch_renorm_is_transparent_to_model_geometry():
     renorm = UNet2D(1, 1, f_maps=(8, 16), layer_order="ncr")
     conv_only = UNet2D(1, 1, f_maps=(8, 16), layer_order="cr")
     assert ordered_ops(renorm) == ordered_ops(conv_only)
+
+
+def _tensor_stub(shape, is_cuda=True):
+    """What `_should_split_channels` reads of a tensor, so it runs without a GPU."""
+    return SimpleNamespace(is_cuda=is_cuda, ndim=len(shape), shape=torch.Size(shape))
+
+
+class TestLargeUpsampling:
+    """Large nearest 3D upsampling on CUDA runs the channels as batch items."""
+
+    @pytest.mark.parametrize("mode", ["nearest", "nearest-exact"])
+    def test_split_interpolates_each_channel_alone(self, mocker, mode):
+        mocker.patch.object(model_module, "_should_split_channels", return_value=True)
+        x = torch.randn(2, 6, 3, 4, 5)
+        size = (5, 8, 9)
+        expected = F.interpolate(x, size=size, mode=mode)
+        interpolate = mocker.spy(F, "interpolate")
+        out = InterpolateUpsampling._interpolate(x, size, mode)
+        assert interpolate.call_args.args[0].shape == (12, 1, 3, 4, 5)
+        assert torch.equal(out, expected)
+
+    @pytest.mark.parametrize(
+        ("shape", "mode", "is_cuda", "split"),
+        [
+            ((2, 6, 3, 4, 5), "nearest", True, True),
+            ((2, 6, 3, 4, 5), "nearest-exact", True, True),
+            ((2, 6, 3, 4, 5), "trilinear", True, False),
+            ((2, 6, 4, 5), "nearest", True, False),
+            ((2, 6, 3, 4, 5), "nearest", False, False),
+        ],
+    )
+    def test_only_cuda_nearest_3d_is_split(
+        self, monkeypatch, shape, mode, is_cuda, split
+    ):
+        monkeypatch.setattr(model_module, "MAX_UPSAMPLE_ELEMENTS", 0)
+        x = _tensor_stub(shape, is_cuda)
+        size = tuple(2 * s for s in shape[2:])
+        assert model_module._should_split_channels(x, size, mode) is split
+
+    def test_split_from_either_threshold(self, monkeypatch):
+        x = _tensor_stub((2, 6, 3, 4, 5))
+        size = (6, 8, 10)
+        voxels = math.prod(size)
+        elements = x.shape[1] * voxels
+
+        def splits(min_voxels, max_elements):
+            monkeypatch.setattr(model_module, "SPLIT_UPSAMPLE_VOXELS", min_voxels)
+            monkeypatch.setattr(model_module, "MAX_UPSAMPLE_ELEMENTS", max_elements)
+            return model_module._should_split_channels(x, size, "nearest")
+
+        assert not splits(voxels + 1, elements + 1)
+        assert splits(voxels, elements + 1)  # for speed
+        assert splits(voxels + 1, elements)  # against the overflow
+
+    @requires_cuda
+    @pytest.mark.parametrize(
+        "shape",
+        [
+            (1, 32, 255, 273, 241),  # 2**32 - 256: plain interpolation raises
+            (1, 32, 256, 256, 256),  # exactly 2**32: plain interpolation raises
+            (1, 64, 204, 204, 204),  # just above: plain interpolation is wrong
+        ],
+    )
+    def test_large_cuda_output_is_complete(self, shape):
+        torch.cuda.empty_cache()
+        free = torch.cuda.mem_get_info()[0]
+        if free < 5 * 2**30:  # the peak is 4.63 GiB
+            pytest.skip(f"Needs 5 GiB of free GPU memory, has {free / 2**30:.1f} GiB")
+        # Each channel holds its own index: unwritten output keeps what the memory
+        # held before, such as the previous case's output, so all ones could pass.
+        values = torch.arange(shape[1], dtype=torch.uint8, device="cuda")
+        x = values.view(-1, 1, 1, 1).expand(shape).contiguous()
+        size = torch.Size(2 * s for s in shape[2:])
+        out = InterpolateUpsampling._interpolate(x, size, "nearest")
+        assert out.shape == (*shape[:2], *size)
+        assert all(bool((out[0, c] == value).all()) for c, value in enumerate(values))
+        del x, out
+        torch.cuda.empty_cache()

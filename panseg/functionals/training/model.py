@@ -1,9 +1,21 @@
+import math
+from collections.abc import Sequence
 from functools import partial
 from typing import TYPE_CHECKING, Callable, Self
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+
+# CUDA's `upsample_nearest3d` counts the output elements of one batch item in an
+# unsigned 32-bit integer (pytorch/pytorch#209806, all torch releases from 2.7 up
+# to at least 2.13). Around 2**32 elements it fails with "CUDA error: invalid
+# argument", and above that it silently leaves most of the output unwritten.
+# Stay well below.
+MAX_UPSAMPLE_ELEMENTS = 2**31
+# Performance gains depend on patch size and GPU type.
+# Above 2**21, most users should get a speedup of a few seconds/minute run time.
+SPLIT_UPSAMPLE_VOXELS = 2**21
 
 
 class _BatchRenorm:
@@ -604,7 +616,37 @@ class InterpolateUpsampling(AbstractUpsampling):
 
     @staticmethod
     def _interpolate(x, size, mode):
+        if _should_split_channels(x, size, mode):
+            return _interpolate_channels_as_batch(x, size, mode)
         return F.interpolate(x, size=size, mode=mode)
+
+
+def _should_split_channels(x: torch.Tensor, size: Sequence[int], mode: str) -> bool:
+    """Whether to interpolate the channels of `x` as separate batch items.
+
+    Done only for CUDA's `upsample_nearest3d`: for speed from
+    `SPLIT_UPSAMPLE_VOXELS` output voxels per channel, and to avoid its overflow
+    from `MAX_UPSAMPLE_ELEMENTS` output elements per batch item.
+    """
+    if not (x.is_cuda and x.ndim == 5 and mode in ("nearest", "nearest-exact")):
+        return False
+    voxels = math.prod(size)
+    return (
+        voxels >= SPLIT_UPSAMPLE_VOXELS or x.shape[1] * voxels >= MAX_UPSAMPLE_ELEMENTS
+    )
+
+
+def _interpolate_channels_as_batch(
+    x: torch.Tensor, size: Sequence[int], mode: str
+) -> torch.Tensor:
+    """`F.interpolate` with each channel of `x` as a batch item of its own.
+
+    Nearest interpolation copies every output element from one input element
+    of the same channel, so the result is identical.
+    """
+    batch, channels, *spatial = x.shape
+    out = F.interpolate(x.reshape(batch * channels, 1, *spatial), size=size, mode=mode)
+    return out.reshape(batch, channels, *out.shape[2:])
 
 
 class NoUpsampling(AbstractUpsampling):
