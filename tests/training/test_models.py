@@ -228,14 +228,16 @@ class TestLargeUpsampling:
             (1, 64, 204, 204, 204),  # just above: plain interpolation is wrong
         ],
     )
-    def test_large_cuda_output_is_complete(self, shape):
+    def test_large_cuda_output_is_complete(self, monkeypatch, shape):
+        # Split for the overflow alone, not for speed
+        monkeypatch.setattr(model_module, "SPLIT_UPSAMPLE_VOXELS", math.inf)
         torch.cuda.empty_cache()
         free = torch.cuda.mem_get_info()[0]
         if free < 5 * 2**30:  # the peak is 4.63 GiB
             pytest.skip(f"Needs 5 GiB of free GPU memory, has {free / 2**30:.1f} GiB")
-        # Each channel holds its own index: unwritten output keeps what the memory
-        # held before, such as the previous case's output, so all ones could pass.
-        values = torch.arange(shape[1], dtype=torch.uint8, device="cuda")
+        # Each channel holds its own nonzero value: unwritten output keeps what the
+        # memory held before, such as zeros or the previous case's output.
+        values = torch.arange(1, shape[1] + 1, dtype=torch.uint8, device="cuda")
         x = values.view(-1, 1, 1, 1).expand(shape).contiguous()
         size = torch.Size(2 * s for s in shape[2:])
         out = InterpolateUpsampling._interpolate(x, size, "nearest")
