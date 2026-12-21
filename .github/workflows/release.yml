@@ -97,7 +97,7 @@ jobs:
           echo "Version was bumped from ${{ steps.bump.outputs.previous-version }} to ${{ steps.bump.outputs.current-version }}!"
 
       - name: Release
-        uses: softprops/action-gh-release@v3.0.5
+        uses: softprops/action-gh-release@v3.0.6
         with:
           generate_release_notes: true
           tag_name: ${{ steps.bump.outputs.current-version }}
