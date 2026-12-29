@@ -2,6 +2,8 @@ import numpy as np
 import pytest
 
 from panseg.functionals.dataprocessing.advanced_dataprocessing import (
+    find_potential_over_seg,
+    fix_over_segmentation,
     fix_over_under_segmentation_from_nuclei,
     get_bbox,
     numba_find_overlaps,
@@ -96,6 +98,71 @@ def test_fix_over_under_segmentation_from_nuclei(complex_test_data):
     assert len(np.unique(corrected_seg[6:10, 6:10, 6:10])) == 1, (
         "Oversegmentation not merged as expected."
     )
+
+
+@pytest.fixture
+def chained_test_data():
+    """Two cells cut into three fragments, both nuclei reach into the middle one.
+
+    Four well segmented cells keep the two nuclei inside the size quantiles.
+    """
+    cell_seg = np.zeros((4, 24, 24), dtype=np.uint16)
+    nuclei_seg = np.zeros_like(cell_seg)
+    cell_seg[:, :8, :8] = 1
+    cell_seg[:, :8, 8:16] = 2
+    cell_seg[:, :8, 16:] = 3
+    nuclei_seg[1:3, 2:6, 5:11] = 1
+    nuclei_seg[1:3, 2:6, 13:19] = 2
+
+    cell_seg[:, 8:16, :12] = 4
+    cell_seg[:, 8:16, 12:] = 5
+    cell_seg[:, 16:, :12] = 6
+    cell_seg[:, 16:, 12:] = 7
+    nuclei_seg[1:3, 10:14, 4:7] = 3
+    nuclei_seg[1:3, 10:14, 16:19] = 4
+    nuclei_seg[1:3, 18:22, 2:10] = 5
+    nuclei_seg[1:3, 18:22, 14:22] = 6
+    return cell_seg, nuclei_seg
+
+
+def test_fix_over_segmentation_shared_cell(chained_test_data):
+    cell_seg, nuclei_seg = chained_test_data
+    _, nuclei_counts, overlaps = numba_find_overlaps(cell_seg, nuclei_seg)
+    assignments = find_potential_over_seg(nuclei_counts, overlaps, threshold=0.3)
+    assert [a["over_seg_idx"].tolist() for a in assignments.values()] == [
+        [1, 2],
+        [2, 3],
+    ]
+
+    merged = fix_over_segmentation(cell_seg, assignments)
+
+    expected = np.where(np.isin(cell_seg, [2, 3]), 1, cell_seg)
+    np.testing.assert_array_equal(merged, expected)
+    assert merged.dtype == cell_seg.dtype
+
+
+@pytest.mark.parametrize("ndim", [2, 3])
+def test_fix_over_under_segmentation_shared_cell(chained_test_data, ndim):
+    cell_seg, nuclei_seg = chained_test_data
+    if ndim == 2:
+        cell_seg, nuclei_seg = cell_seg[1], nuclei_seg[1]
+
+    corrected_seg = fix_over_under_segmentation_from_nuclei(
+        cell_seg=cell_seg,
+        nuclei_seg=nuclei_seg,
+        threshold_merge=0.3,
+        threshold_split=0.6,
+        quantile_min=0.1,
+        quantile_max=0.9,
+    )
+
+    # The fragments are merged, then split into one cell per nucleus
+    cells_of_nuclei = [np.unique(corrected_seg[nuclei_seg == i]) for i in range(1, 7)]
+    assert all(len(cells) == 1 for cells in cells_of_nuclei)
+    assert len(np.unique(cells_of_nuclei)) == 6
+    assert len(np.unique(corrected_seg)) == 6
+    unchanged = cell_seg > 3
+    np.testing.assert_array_equal(corrected_seg[unchanged], cell_seg[unchanged])
 
 
 def test_numba_find_overlaps_exact_and_large_counts():
