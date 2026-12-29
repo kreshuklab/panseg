@@ -115,6 +115,10 @@ def _read_ome_meta(tiff) -> VoxelSize:
         if not all(unit == voxel_size_unit for unit in units):
             warnings.warn(f"Units are not homogeneous: {units}")
 
+    if z is None and pixels_element.get("SizeZ") == "1":
+        # 2D images have no PhysicalSizeZ, use the same default as for ImageJ tiffs
+        z = 1.0
+
     if x is None or y is None or z is None:
         warnings.warn("Error parsing omero tiff meta. ")
         return VoxelSize()

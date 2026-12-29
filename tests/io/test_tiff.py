@@ -232,6 +232,31 @@ def test_read_tiff_voxel_size_ome_missing_sizes(tmp_path):
         assert read_tiff_voxel_size(out) == VoxelSize()
 
 
+@pytest.mark.parametrize("axes, shape", [("YX", (3, 4)), ("TYX", (2, 3, 4))])
+def test_read_tiff_voxel_size_ome_2d(tmp_path, axes, shape):
+    out = tmp_path / "out.ome.tiff"
+    _write_ome(
+        out,
+        np.zeros(shape, dtype="uint16"),
+        axes=axes,
+        PhysicalSizeX=0.2,
+        PhysicalSizeXUnit="um",
+        PhysicalSizeY=0.15,
+        PhysicalSizeYUnit="um",
+    )
+    assert _assert_no_warnings(read_tiff_voxel_size, out) == VoxelSize(
+        voxels_size=(1.0, 0.15, 0.2)
+    )
+
+
+def test_read_tiff_voxel_size_ome_stack_without_z_size(tmp_path):
+    stack = np.zeros((2, 3, 4), dtype="uint16")
+    out = tmp_path / "out.tiff"
+    _write_ome(out, stack, PhysicalSizeX=0.2, PhysicalSizeY=0.15)
+    with pytest.warns(UserWarning, match="Error parsing omero tiff meta"):
+        assert read_tiff_voxel_size(out) == VoxelSize()
+
+
 def test_read_tiff_voxel_size_ome_missing_image(tmp_path):
     stack = np.zeros((2, 3, 4), dtype="uint16")
     out = tmp_path / "out.tiff"
