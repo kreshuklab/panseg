@@ -28,7 +28,7 @@ def get_bbox(
         tuple[tuple[slice, slice, slice], int, int, int]: Bounding box slices and minimum coordinates.
     """
 
-    bboxes_d = get_bboxes(mask, (pixel_tolerance) * 3)
+    bboxes_d = get_bboxes(mask, (pixel_tolerance,) * 3)
     return tuple([slice(a[0], a[1], None) for a in zip(*bboxes_d[1])])
 
 
@@ -64,26 +64,22 @@ def numba_find_overlaps(
     Returns:
         tuple[np.ndarray, np.ndarray, np.ndarray]: Cell sizes, nuclei sizes, and pixel overlap counts.
     """
-    shape_x, shape_y, shape_z = cell_seg.shape
-
     cell_counts = np.zeros(cell_seg.max() + 1, dtype=np.int64)
     n_counts = np.zeros(nuc_seg.max() + 1, dtype=np.int64)
     # uint32 halves this dense matrix; no single overlap nears 2**32 voxels.
     overlap_counts = np.zeros((cell_seg.max() + 1, nuc_seg.max() + 1), dtype=np.uint32)
 
-    for x in range(shape_x):
-        for y in range(shape_y):
-            for z in range(shape_z):
-                seg_id = cell_seg[x, y, z]
-                if seg_id > 0:
-                    cell_counts[seg_id] += 1
+    for idx in np.ndindex(cell_seg.shape):
+        seg_id = cell_seg[idx]
+        if seg_id > 0:
+            cell_counts[seg_id] += 1
 
-                n_id = nuc_seg[x, y, z]
-                if n_id > 0:
-                    n_counts[n_id] += 1
+        n_id = nuc_seg[idx]
+        if n_id > 0:
+            n_counts[n_id] += 1
 
-                if n_id > 0 and seg_id > 0:
-                    overlap_counts[seg_id, n_id] += 1
+        if n_id > 0 and seg_id > 0:
+            overlap_counts[seg_id, n_id] += 1
 
     return cell_counts, n_counts, overlap_counts
 
@@ -256,16 +252,17 @@ def fix_over_segmentation(
     Returns:
         np.ndarray: Segmentation array after fixing over-segmentation.
     """
-    segmentation_copy = copy.deepcopy(segmentation)
     logger.info("Fixing over-segmentation...")
 
+    # Maps each label to its merged label. A cell can share a nucleus with
+    # different cells, so a merge has to include the results of earlier merges.
+    new_labels = np.arange(int(segmentation.max()) + 1, dtype=segmentation.dtype)
     for n_idx, assignment in tqdm.tqdm(nuclei_assignments.items()):
         if nuclei_idx is None or n_idx in nuclei_idx:
-            target_value = assignment["over_seg_idx"][0]
-            for c_idx in assignment["over_seg_idx"]:
-                segmentation_copy[segmentation == c_idx] = target_value
+            merged = np.unique(new_labels[assignment["over_seg_idx"]])
+            new_labels[np.isin(new_labels, merged)] = merged[0]
 
-    return segmentation_copy
+    return new_labels[segmentation]
 
 
 def fix_over_under_segmentation_from_nuclei(
